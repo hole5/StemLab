@@ -1,0 +1,215 @@
+"""工程状态管理：轨道清单、颜色分配、落盘到 data/project.json。"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import uuid
+
+from . import fx as fxmod
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(BASE, "data")
+TRACK_DIR = os.path.join(DATA, "tracks")
+EXPORT_DIR = os.path.join(DATA, "exports")
+STATE_PATH = os.path.join(DATA, "project.json")
+
+PALETTE = ["#7C5CFF", "#22D3EE", "#F472B6", "#34D399", "#FBBF24",
+           "#60A5FA", "#A78BFA", "#FB7185", "#2DD4BF", "#F59E0B"]
+
+_lock = threading.Lock()
+
+
+def _empty() -> dict:
+    return {"name": "未命名工程", "bpm": 96, "sample_rate": 48000, "tracks": [],
+            "master_fx": fxmod.default_master_fx()}
+
+
+def ensure_dirs() -> None:
+    for d in (DATA, TRACK_DIR, EXPORT_DIR):
+        os.makedirs(d, exist_ok=True)
+
+
+def load() -> dict:
+    ensure_dirs()
+    if not os.path.isfile(STATE_PATH):
+        return _empty()
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception as e:
+        # 工程文件坏了别静默清零：先另存一份坏档，方便事后捞轨道，再起个空工程
+        try:
+            bad = STATE_PATH + ".bad-" + time.strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(STATE_PATH, bad)
+            sys.stderr.write(f"[project] 工程文件读取失败（{e}），已备份到 {bad}\n")
+        except Exception:
+            pass
+        return _empty()
+    if not isinstance(st, dict):
+        return _empty()
+    st.setdefault("tracks", [])
+    st.setdefault("bpm", 96)
+    st.setdefault("name", "未命名工程")
+    bpm = _num(st.get("bpm"), 96.0, 40.0, 220.0)
+    st["bpm"] = bpm
+    # 老工程没有 fx 字段：补默认值，保证前后端结构一致
+    st["master_fx"] = fxmod.sanitize_master_fx(st.get("master_fx"))
+    for tr in st["tracks"]:
+        if not isinstance(tr, dict):
+            continue
+        tr["fx"] = fxmod.sanitize_track_fx(tr.get("fx"))
+    return st
+
+
+def save(state: dict) -> None:
+    ensure_dirs()
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE_PATH)
+
+
+def new_id(prefix: str = "tr") -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def next_color(state: dict) -> str:
+    return PALETTE[len(state.get("tracks", [])) % len(PALETTE)]
+
+
+def add_track(state: dict, *, name: str, file: str, duration: float, kind: str = "audio",
+              color: str | None = None, start: float = 0.0, gain: float = 1.0) -> dict:
+    tr = {
+        "id": new_id(),
+        "name": name,
+        "file": file,
+        "kind": kind,
+        "color": color or next_color(state),
+        "duration": round(float(duration), 4),
+        "start": round(float(start), 4),
+        "gain": float(gain),
+        "pan": 0.0,
+        "mute": False,
+        "solo": False,
+        "fx": fxmod.default_track_fx(),
+    }
+    with _lock:
+        state["tracks"].append(tr)
+        save(state)
+    return tr
+
+
+def _num(v, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    if f != f or f in (float("inf"), float("-inf")):  # NaN / inf
+        return default
+    if lo is not None:
+        f = max(lo, f)
+    if hi is not None:
+        f = min(hi, f)
+    return f
+
+
+def update_track(state: dict, track_id: str, patch: dict) -> dict | None:
+    allowed = {"name", "gain", "pan", "mute", "solo", "start", "color", "fx"}
+    with _lock:
+        for tr in state["tracks"]:
+            if tr["id"] == track_id:
+                for k, v in patch.items():
+                    if k not in allowed:
+                        continue
+                    if k == "fx":
+                        # 深合并：只传一个效果器也能改，其余保留
+                        cur = fxmod.sanitize_track_fx(tr.get("fx"))
+                        if isinstance(v, dict):
+                            for grp, sub in v.items():
+                                if grp in cur and isinstance(sub, dict):
+                                    cur[grp].update(sub)
+                        tr["fx"] = fxmod.sanitize_track_fx(cur)
+                    elif k == "gain":
+                        tr[k] = _num(v, 1.0, 0.0, 2.0)
+                    elif k == "pan":
+                        tr[k] = _num(v, 0.0, -1.0, 1.0)
+                    elif k == "start":
+                        tr[k] = _num(v, 0.0, 0.0, 36000.0)
+                    elif k in ("mute", "solo"):
+                        tr[k] = bool(v)
+                    elif k == "name":
+                        nm = str(v).strip()[:40]
+                        if nm:
+                            tr[k] = nm
+                    elif k == "color":
+                        cv = str(v).strip()
+                        if cv.startswith("#") and len(cv) in (4, 7):
+                            tr[k] = cv
+                save(state)
+                return tr
+    return None
+
+
+def update_master_fx(state: dict, patch: dict) -> dict:
+    """母带/总线效果器（限幅 + 混响总线）的深合并更新。"""
+    with _lock:
+        cur = fxmod.sanitize_master_fx(state.get("master_fx"))
+        if isinstance(patch, dict):
+            for grp, sub in patch.items():
+                if grp in cur and isinstance(sub, dict):
+                    cur[grp].update(sub)
+        state["master_fx"] = fxmod.sanitize_master_fx(cur)
+        save(state)
+        return state["master_fx"]
+
+
+def delete_track(state: dict, track_id: str, delete_file: bool = True) -> bool:
+    with _lock:
+        keep, drop = [], None
+        for tr in state["tracks"]:
+            (drop := tr) if tr["id"] == track_id else keep.append(tr)
+        if drop is None:
+            return False
+        state["tracks"] = keep
+        save(state)
+    if delete_file:
+        p = os.path.join(TRACK_DIR, drop["file"])
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    return True
+
+
+def find(state: dict, track_id: str) -> dict | None:
+    return next((t for t in state["tracks"] if t["id"] == track_id), None)
+
+
+def reset(state: dict) -> dict:
+    """清空工程：连 data\\tracks 里的孤儿音频一起删掉，回到干净状态。"""
+    with _lock:
+        for tr in state.get("tracks", []):
+            p = os.path.join(TRACK_DIR, tr["file"])
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        # 工程里已无引用的残留文件（中断的导出/旧测试留下的）也一并清掉
+        try:
+            for f in os.listdir(TRACK_DIR):
+                if f.lower().endswith((".wav", ".mp3", ".flac")):
+                    try:
+                        os.remove(os.path.join(TRACK_DIR, f))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        fresh = _empty()
+        save(fresh)
+        return fresh

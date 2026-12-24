@@ -1,0 +1,969 @@
+"""StemLab 本地服务：仅监听 127.0.0.1，所有音频处理都在本机完成。
+
+启动：python server.py  （或双击 start.bat）
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import traceback
+import wave
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer, project, samples, tags, tune as tunemod  # noqa: E402
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(BASE, "web")
+PORT = int(os.environ.get("STEMLAB_PORT", "8770"))
+HOST = "127.0.0.1"
+
+
+def _fnum(v, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    """把请求里的任意值转成有限的 float；坏值/NaN 一律回落默认值（别让 500 冒到界面上）。"""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    if x != x or x in (float("inf"), float("-inf")):
+        return default
+    if lo is not None and x < lo:
+        x = lo
+    if hi is not None and x > hi:
+        x = hi
+    return x
+
+
+def _inum(v, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    return int(_fnum(v, float(default), None if lo is None else float(lo),
+                      None if hi is None else float(hi)))
+
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+}
+
+# 所有会改动工程/磁盘的请求串行执行，避免并发读写 project.json 时互相覆盖
+WRITE_LOCK = threading.Lock()
+
+# caps 里最慢的是探测 ffmpeg / demucs，只缓存这一小块；
+# 乐器库、采样库、效果器这些"装了新的就该立刻看见"的部分每次现算（都很快）。
+_CAPS_SLOW: dict | None = None
+_CAPS_TS: list = [0.0]
+
+
+def _caps_slow() -> dict:
+    global _CAPS_SLOW
+    # 缓存 20 秒就够：pip install imageio-ffmpeg 或丢 bin\ffmpeg.exe 之后刷新页面立刻能看到
+    if _CAPS_SLOW is None or time.time() - _CAPS_TS[0] > 20:
+        ff_path, ff_src = audio_io.ffmpeg_source()
+        _CAPS_SLOW = {
+            "demucs": dsp.demucs_available(),
+            "demucs_info": dsp.demucs_info(),
+            "ffmpeg": bool(ff_path),
+            "ffmpeg_source": ff_src,
+            "ffmpeg_path": ff_path,
+            "mp3": audio_io.mp3_backend(),
+        }
+        _CAPS_TS[0] = time.time()
+    return _CAPS_SLOW
+
+
+def caps() -> dict:
+    out = dict(_caps_slow())
+    out.update({
+        "sample_rate": audio_io.PROJECT_SR,
+        "genres": arranger.GENRE_LABEL,
+        "parts": arranger.PART_LABEL,
+        "samples": samples.info(),
+        "samples_line": samples.summary_line(),
+        "instruments": instruments.list_all(),
+        "instruments_line": instruments.summary_line(),
+        "fx": fxmod.info(),
+        "tune": tunemod.info(),
+        "tags": {"fields": tags.FIELDS, "mutagen": tags.has_mutagen(),
+                 "ext": sorted(tags.AUDIO_EXT)},
+        "root": BASE,
+    })
+    return out
+
+
+class Api(BaseHTTPRequestHandler):
+    server_version = "StemLab/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # ------------------------------------------------------------ 基础工具
+    def log_message(self, fmt, *args):  # 精简日志
+        if "/api/" in (self.path or ""):
+            sys.stderr.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+
+    def _origin_ok(self) -> bool:
+        """只允许本机页面调用：挡住别的网站对 localhost 的跨站写入与 DNS rebinding。"""
+        host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+        if host not in ("127.0.0.1", "localhost", "[::1]", "::1"):
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True  # 本机 curl / 脚本不带 Origin
+        try:
+            o = urlparse(origin)
+        except Exception:
+            return False
+        if o.scheme not in ("http", "https"):
+            return False
+        oh = (o.hostname or "").lower()
+        return oh in ("127.0.0.1", "localhost", "::1")
+
+    def _deny_foreign(self) -> bool:
+        """写操作前的来源校验；不放行时已写好 403，调用方直接 return。"""
+        if self._origin_ok():
+            return False
+        self._err("拒绝来自其他网站的请求（本服务仅接受本机页面调用）", 403)
+        return True
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
+              extra: dict | None = None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and self._origin_ok():  # 只为同源页面回 CORS 头，不再通配 *
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _err(self, msg: str, code: int = 400):
+        self._json({"ok": False, "error": msg}, code)
+
+    def _body(self) -> bytes:
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _payload(self) -> dict:
+        raw = self._body()
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _serve_file(self, path: str):
+        if not os.path.isfile(path):
+            self._err("文件不存在", 404)
+            return
+        ext = os.path.splitext(path)[1].lower()
+        with open(path, "rb") as f:
+            data = f.read()
+        self._send(200, data, MIME.get(ext, "application/octet-stream"))
+
+    # ------------------------------------------------------------ GET
+    def do_GET(self):
+        host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+        if host not in ("127.0.0.1", "localhost", "[::1]", "::1"):
+            self._err("只允许用 127.0.0.1 或 localhost 访问", 403)
+            return
+        u = urlparse(self.path)
+        p = unquote(u.path)
+        q = parse_qs(u.query)
+        try:
+            if p in ("/", "/index.html"):
+                self._serve_file(os.path.join(WEB, "index.html"))
+            elif p.startswith("/css/") or p.startswith("/js/") or p.startswith("/assets/"):
+                target = os.path.normpath(os.path.join(WEB, p.lstrip("/")))
+                if not target.startswith(WEB):
+                    self._err("非法路径", 403)
+                    return
+                self._serve_file(target)
+            elif p == "/audio" and "f" in q:
+                name = os.path.basename(q["f"][0])
+                self._serve_file(os.path.join(project.TRACK_DIR, name))
+            elif p.startswith("/exports/"):
+                name = os.path.basename(p)
+                self._serve_file(os.path.join(project.EXPORT_DIR, name))
+            elif p == "/api/state":
+                self._json({"ok": True, "state": project.load()})
+            elif p == "/api/tag":
+                self._tag_read(q)
+            elif p == "/api/tag/cover":
+                self._tag_cover(q)
+            elif p == "/api/tag/list":
+                self._tag_list(q)
+            elif p == "/api/caps":
+                self._json({"ok": True, **caps()})
+            elif p == "/api/samples":
+                self._json({"ok": True, "samples": samples.info(),
+                            "line": samples.summary_line()})
+            elif p == "/api/ace":
+                self._json({"ok": True, **ace.info()})
+            elif p == "/api/fx/ir":
+                self._fx_ir(q)
+            elif p == "/api/analyze":
+                self._analyze(q)
+            elif p == "/favicon.ico":
+                self._send(204, b"", "image/x-icon")
+            else:
+                self._err("未知接口", 404)
+        except Exception:
+            traceback.print_exc()
+            self._err("服务端异常", 500)
+
+    # ------------------------------------------------------------ POST
+    def do_POST(self):
+        if self._deny_foreign():
+            return
+        u = urlparse(self.path)
+        p = unquote(u.path)
+        q = parse_qs(u.query)
+        try:
+            if p == "/api/tracks":
+                with WRITE_LOCK:
+                    self._import_track(q)
+            elif p == "/api/tag":
+                with WRITE_LOCK:
+                    self._tag_write(self._payload())
+            elif p == "/api/separate":
+                with WRITE_LOCK:
+                    self._separate(self._payload())
+            elif p == "/api/arrange":
+                with WRITE_LOCK:
+                    self._arrange(self._payload())
+            elif p == "/api/tune":
+                with WRITE_LOCK:
+                    self._tune(self._payload())
+            elif p == "/api/harmony":
+                with WRITE_LOCK:
+                    self._harmony(self._payload())
+            elif p == "/api/export":
+                self._export(self._payload())
+            elif p == "/api/export_stems":
+                self._export_stems(self._payload())
+            elif p == "/api/open":
+                self._open_folder(self._payload())
+            elif p == "/api/reset":
+                with WRITE_LOCK:
+                    self._json({"ok": True, "state": project.reset(project.load())})
+            elif p == "/api/ace/config":
+                self._ace_config(self._payload())
+            elif p == "/api/ace/test":
+                self._ace_test(self._payload())
+            elif p == "/api/ace/generate":
+                self._ace_generate(self._payload())
+            elif p == "/api/ace/status":
+                with WRITE_LOCK:
+                    self._ace_status(self._payload())
+            else:
+                self._err("未知接口", 404)
+        except Exception as e:
+            traceback.print_exc()
+            self._err(f"处理失败：{e}", 500)
+
+    def do_PATCH(self):
+        if self._deny_foreign():
+            return
+        u = urlparse(self.path)
+        p = unquote(u.path)
+        try:
+            if p == "/api/project":
+                with WRITE_LOCK:
+                    self._patch_project(self._payload())
+            elif p.startswith("/api/tracks/"):
+                with WRITE_LOCK:
+                    self._patch_track(p.rsplit("/", 1)[-1], self._payload())
+            else:
+                self._err("未知接口", 404)
+        except Exception as e:
+            traceback.print_exc()
+            self._err(f"处理失败：{e}", 500)
+
+    def do_DELETE(self):
+        if self._deny_foreign():
+            return
+        u = urlparse(self.path)
+        p = unquote(u.path)
+        try:
+            if p.startswith("/api/tracks/"):
+                with WRITE_LOCK:
+                    state = project.load()
+                    ok = project.delete_track(state, p.rsplit("/", 1)[-1])
+                    self._json({"ok": ok, "state": state})
+            else:
+                self._err("未知接口", 404)
+        except Exception as e:
+            self._err(f"处理失败：{e}", 500)
+
+    # ------------------------------------------------------------ 业务
+    def _import_track(self, q: dict):
+        raw_name = os.path.basename(q.get("name", ["导入音轨"])[0]) or "导入音轨"
+        src_ext = os.path.splitext(raw_name)[1].lower()
+        name = os.path.splitext(raw_name)[0][:60]
+        data = self._body()
+        if not data:
+            self._err("空文件")
+            return
+        # 源文件的资料（标题/艺术家/封面…）先读出来，转成工程 wav 后原样带过去
+        try:
+            meta = tags.read_bytes(data, raw_name)
+        except Exception:
+            meta = {"tags": {}, "cover": None}
+        try:
+            x, sr = audio_io.read_wav_bytes(data)
+        except Exception as e:
+            # 不是可解析的 WAV：退回 ffmpeg 直接解码（mp3/flac/m4a/ogg 等）
+            try:
+                x, sr = audio_io.decode_with_ffmpeg_bytes(data, ext=src_ext)
+            except Exception as e2:
+                self._err(f"无法解析该音频：{e}；ffmpeg 解码也失败：{e2}", 400)
+                return
+        if sr != audio_io.PROJECT_SR:
+            x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
+        state = project.load()
+        fname = f"{project.new_id('tk')}.wav"
+        path = os.path.join(project.TRACK_DIR, fname)
+        audio_io.write_wav(path, x, audio_io.PROJECT_SR, 24)
+        if meta["tags"] or meta["cover"]:
+            try:
+                tags.write(path, meta["tags"], cover=meta["cover"],
+                           cover_action="set" if meta["cover"] else "keep")
+            except Exception:
+                pass
+        tr = project.add_track(state, name=name, file=fname,
+                               duration=audio_io.duration_of(x, audio_io.PROJECT_SR), kind="audio")
+        self._json({"ok": True, "track": tr, "state": state})
+
+    def _fx_ir(self, q: dict):
+        """给前端 ConvolverNode 用的混响脉冲响应（与导出用的是同一份 IR）。"""
+        try:
+            size = float((q.get("size") or ["2.2"])[0])
+        except (TypeError, ValueError):
+            size = 2.2
+        try:
+            damp = float((q.get("damp") or ["0.45"])[0])
+        except (TypeError, ValueError):
+            damp = 0.45
+        if size != size or damp != damp:
+            size, damp = 2.2, 0.45
+        sr = audio_io.PROJECT_SR
+        ir = fxmod.make_ir(sr, max(0.4, min(6.0, size)), max(0.0, min(1.0, damp)))
+        pcm = (np.clip(ir, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(pcm)
+        self._send(200, buf.getvalue(), "audio/wav")
+
+    def _patch_track(self, track_id: str, payload: dict):
+        state = project.load()
+        tr = project.update_track(state, track_id, payload)
+        if not tr:
+            self._err("轨道不存在", 404)
+            return
+        self._json({"ok": True, "track": tr, "state": state})
+
+    def _patch_project(self, payload: dict):
+        state = project.load()
+        if "name" in payload:
+            nm = str(payload.get("name") or "").strip()[:60]
+            state["name"] = nm or "未命名工程"
+        if "bpm" in payload:
+            try:
+                bpm = float(payload["bpm"])
+            except (TypeError, ValueError):
+                bpm = float(state.get("bpm") or 96)
+            if bpm != bpm:  # NaN
+                bpm = 96.0
+            state["bpm"] = round(max(40.0, min(220.0, bpm)), 2)
+        if isinstance(payload.get("masterFx"), dict):
+            project.update_master_fx(state, payload["masterFx"])
+        project.save(state)
+        self._json({"ok": True, "state": state})
+
+    def _separate(self, payload: dict):
+        track_id = payload.get("trackId")
+        engine = payload.get("engine", "dsp")
+        want = payload.get("stems") or ["vocals", "drums", "bass", "other"]
+        state = project.load()
+        tr = project.find(state, track_id)
+        if not tr:
+            self._err("轨道不存在", 404)
+            return
+        path = os.path.join(project.TRACK_DIR, tr["file"])
+        x, sr = audio_io.read_wav_file(path)
+        t0 = time.time()
+
+        result = None
+        used_engine = "dsp"
+        warn = None
+        if engine == "demucs":
+            out_dir = os.path.join(project.DATA, "demucs_tmp")
+            result = dsp.separate_demucs(path, out_dir, sr)
+            if result:
+                used_engine = "demucs"
+                shutil.rmtree(out_dir, ignore_errors=True)
+            else:
+                warn = "Demucs 调用失败（可能是显存不足或模型未下载），已自动改用 DSP 分离"
+        if result is None:
+            result = dsp.separate(x, sr)
+
+        labels = {"vocals": "人声", "drums": "鼓组", "bass": "贝斯", "other": "其他"}
+        colors = {"vocals": "#7C5CFF", "drums": "#F472B6", "bass": "#22D3EE", "other": "#34D399"}
+        created = []
+        for key in ("vocals", "drums", "bass", "other"):
+            if key not in want or key not in result:
+                continue
+            y = result[key]
+            fname = f"{project.new_id('sp')}_{key}.wav"
+            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, sr, 24)
+            created.append(project.add_track(
+                state, name=f"{tr['name']} · {labels[key]}", file=fname,
+                duration=audio_io.duration_of(y, sr), kind=f"stem:{key}",
+                color=colors[key], start=tr.get("start", 0.0)))
+        # 原曲保留但静音，方便 A/B 对比
+        project.update_track(state, tr["id"], {"mute": True})
+        self._json({"ok": True, "tracks": created, "state": project.load(),
+                    "engine": used_engine, "warning": warn,
+                    "elapsed": round(time.time() - t0, 2)})
+
+    def _arrange(self, payload: dict):
+        bpm = _fnum(payload.get("bpm"), 96.0, 40.0, 220.0)
+        key = str(payload.get("key") or "C")
+        scale = str(payload.get("scale") or "major")
+        genre = str(payload.get("genre") or "pop")
+        bars = _inum(payload.get("bars"), 8, 1, 64)
+        progression = str(payload.get("progression") or "I-V-vi-IV")
+        parts = payload.get("parts") or {"drums": True, "bass": True, "chords": True, "arp": True}
+        if not isinstance(parts, dict):
+            parts = {"drums": True, "bass": True, "chords": True, "arp": True}
+        parts = {k: bool(v) for k, v in parts.items()}
+        start = max(0.0, _fnum(payload.get("start"), 0.0, 0.0, 3600.0))
+        humanize = _fnum(payload.get("humanize"), 0.35, 0.0, 1.0)
+        use_instruments = bool(payload.get("useInstruments", True))
+
+        t0 = time.time()
+        try:
+            res = arranger.arrange(bpm, key, scale, genre, bars, progression, parts,
+                                   use_samples=bool(payload.get("useSamples", True)),
+                                   humanize=humanize, use_instruments=use_instruments)
+        except ValueError as e:
+            self._err(f"无法生成编曲：{e}", 400)
+            return
+        state = project.load()
+        state["bpm"] = round(bpm, 2)
+        names = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音"}
+        colors = {"drums": "#F472B6", "bass": "#22D3EE", "chords": "#A78BFA", "arp": "#FBBF24"}
+        created = []
+        for name, y in res["tracks"].items():
+            fname = f"{project.new_id('ar')}_{name}.wav"
+            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
+            created.append(project.add_track(
+                state, name=f"编曲 · {names[name]}", file=fname,
+                duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
+                kind=f"arrange:{name}", color=colors[name], start=start))
+        project.save(state)
+        self._json({"ok": True, "tracks": created, "state": project.load(),
+                    "meta": {k: res[k] for k in ("bpm", "bars", "genre", "key", "scale",
+                                                 "humanize", "instruments")},
+                    "elapsed": round(time.time() - t0, 2)})
+
+    # ------------------------------------------------------------ 修音 / 和声
+    def _track_audio(self, track_id: str):
+        state = project.load()
+        tr = project.find(state, track_id or "")
+        if not tr:
+            return None, None, None
+        path = os.path.join(project.TRACK_DIR, tr["file"])
+        if not os.path.isfile(path):
+            return None, None, None
+        x, sr = audio_io.read_wav_file(path)
+        return tr, x, sr
+
+    def _analyze(self, q: dict):
+        """音高分析：返回 20 ms 一格的半音曲线 + 音符段，供界面画曲线。"""
+        tid = (q.get("trackId") or [""])[0]
+        tr, x, sr = self._track_audio(tid)
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        t0 = time.time()
+        an = tunemod.analyze(x, sr)
+        step = 4  # 12000/4 = 20 ms 一格
+        curve = []
+        for v in an["midi"][::step]:
+            curve.append(None if not np.isfinite(v) else round(float(v), 3))
+        notes = [{"t0": n["t0"], "t1": n["t1"], "midi": round(float(n["midi"]), 2)}
+                 for n in an["notes"]][:5000]
+        self._json({
+            "ok": True,
+            "analysis": {
+                "duration": round(an["duration"], 3),
+                "step": round(step * tunemod.HOP / sr, 4),
+                "curve": curve,
+                "notes": notes,
+                "key": an["key"],
+                "scale": an["scale"],
+                "voiced": round(float(np.mean(an["f0"] > 0)) * 100.0, 1) if an["f0"].size else 0.0,
+            },
+            "elapsed": round(time.time() - t0, 2),
+        })
+
+    def _tune(self, payload: dict):
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        key = str(payload.get("key") or "auto")
+        scale = str(payload.get("scale") or "major")
+        try:
+            strength = float(payload.get("strength", 1.0))
+            speed = float(payload.get("speed", 25.0))
+            max_cents = float(payload.get("maxCents", 100.0))
+        except (TypeError, ValueError):
+            strength, speed, max_cents = 1.0, 25.0, 100.0
+        strength = max(0.0, min(1.5, strength))
+        speed = max(5.0, min(150.0, speed))
+        max_cents = max(20.0, min(300.0, max_cents))
+
+        t0 = time.time()
+        y, info = tunemod.tune(x, sr, key=key, scale=scale, strength=strength,
+                               speed_ms=speed, max_cents=max_cents,
+                               key_auto=(key in ("", "auto")))
+        if not np.all(np.isfinite(y)):
+            self._err("修音结果异常（含 NaN），已放弃写入", 500)
+            return
+        fname = f"{project.new_id('tn')}.wav"
+        audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, sr, 24)
+        state = project.load()
+        new = project.add_track(
+            state, name=f"{tr['name']} · 修音", file=fname,
+            duration=audio_io.duration_of(y, sr), kind="tuned",
+            color="#FBBF24", start=float(tr.get("start", 0.0)))
+        self._json({"ok": True, "track": new, "state": project.load(),
+                    "info": info, "elapsed": round(time.time() - t0, 1)})
+
+    def _harmony(self, payload: dict):
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        key = str(payload.get("key") or "auto")
+        scale = str(payload.get("scale") or "major")
+        detune = _fnum(payload.get("detuneCents"), 7.0, 0.0, 40.0)
+        delay = _fnum(payload.get("delayMs"), 14.0, 0.0, 80.0)
+        raw = payload.get("voices") or []
+        voices = []
+        for v in raw:
+            if not isinstance(v, dict):
+                continue
+            vid = str(v.get("id") or "")
+            if vid not in tunemod.HARMONY_PRESETS:
+                continue
+            voices.append({
+                "id": vid,
+                "gain": _fnum(v.get("gain", 0.6), 0.6, 0.0, 1.5),
+                "pan": _fnum(v.get("pan", 0.0), 0.0, -1.0, 1.0),
+                "detune": _fnum(v.get("detune"), detune, 0.0, 40.0),
+                "delay_ms": _fnum(v.get("delay", v.get("delay_ms")), delay, 0.0, 80.0),
+            })
+        if not voices:
+            self._err("至少选一个和声声部", 400)
+            return
+
+        t0 = time.time()
+        outs, info = tunemod.harmony(x, sr, key=key, scale=scale, voices=voices,
+                                     key_auto=(key in ("", "auto")),
+                                     detune_cents=detune, delay_ms=delay)
+        if not outs:
+            self._err("没有检测到可用的音高（这条轨可能不是人声）", 400)
+            return
+        colors = ["#22D3EE", "#F472B6", "#A78BFA", "#34D399"]
+        state = project.load()
+        created = []
+        for i, h in enumerate(outs):
+            fname = f"{project.new_id('hm')}.wav"
+            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), h["audio"], sr, 24)
+            t = project.add_track(
+                state, name=f"{tr['name']} · 和声{h['name']}", file=fname,
+                duration=audio_io.duration_of(h["audio"], sr),
+                kind=f"harmony:{h['id']}", color=colors[i % len(colors)],
+                start=float(tr.get("start", 0.0)), gain=float(h["gain"]))
+            project.update_track(state, t["id"], {"pan": float(h["pan"])})
+            created.append(t)
+        self._json({"ok": True, "tracks": created, "state": project.load(),
+                    "info": {**info, "detune": detune, "delay": delay},
+                    "elapsed": round(time.time() - t0, 1)})
+
+    def _collect(self, payload: dict) -> list[dict]:
+        state = project.load()
+        raw_over = payload.get("tracks") or []
+        overrides = {o["id"]: o for o in raw_over
+                     if isinstance(o, dict) and "id" in o}
+        out = []
+        for tr in state["tracks"]:
+            o = overrides.get(tr["id"], {})
+            out.append({
+                "path": os.path.join(project.TRACK_DIR, tr["file"]),
+                "duration": tr.get("duration", 0.0),
+                "start": _fnum(o.get("start", tr.get("start", 0.0)), 0.0, 0.0, 3600.0),
+                "gain": _fnum(o.get("gain", tr.get("gain", 1.0)), 1.0, 0.0, 4.0),
+                "pan": _fnum(o.get("pan", tr.get("pan", 0.0)), 0.0, -1.0, 1.0),
+                "mute": bool(o.get("mute", tr.get("mute", False))),
+                "solo": bool(o.get("solo", tr.get("solo", False))),
+                "name": tr.get("name", "track"),
+                "fx": tr.get("fx"),
+            })
+        return out
+
+    def _export(self, payload: dict):
+        tracks = self._collect(payload)
+        if not tracks:
+            self._err("还没有音轨，无法导出")
+            return
+        name = payload.get("filename") or f"mixdown_{time.strftime('%m%d_%H%M%S')}"
+        fmt = payload.get("format", "wav")
+        try:
+            master = float(payload.get("masterGain", 1.0))
+        except (TypeError, ValueError):
+            master = 1.0
+        if master != master:
+            master = 1.0
+        master = max(0.0, min(2.0, master))
+        res = mixer.export_mix(tracks, project.EXPORT_DIR, name, fmt, master,
+                               payload.get("masterFx"))
+        self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR,
+                    "url": "/exports/" + os.path.basename(res["wav"]),
+                    "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
+
+    def _export_stems(self, payload: dict):
+        tracks = self._collect(payload)
+        if not tracks:
+            self._err("还没有音轨，无法导出")
+            return
+        try:
+            master = float(payload.get("masterGain", 1.0))
+        except (TypeError, ValueError):
+            master = 1.0
+        if master != master:
+            master = 1.0
+        master = max(0.0, min(2.0, master))
+        any_solo = any(t["solo"] for t in tracks)
+        stamp = time.strftime("%m%d_%H%M%S")
+        out_dir = os.path.join(project.EXPORT_DIR, f"stems_{stamp}")
+        os.makedirs(out_dir, exist_ok=True)
+        written = []
+        state = project.load()
+        mfx = payload.get("masterFx") or state.get("master_fx")
+        for i, t in enumerate(tracks, 1):
+            if t["mute"] or (any_solo and not t["solo"]):
+                continue
+            if not os.path.isfile(t["path"]):
+                continue
+            y = mixer.export_stem(t, audio_io.PROJECT_SR, mfx)
+            y = y * master
+            safe = "".join(c for c in t["name"] if c not in r'\/:*?"<>|').strip()[:40] or f"track{i}"
+            p = os.path.join(out_dir, f"{i:02d}_{safe}.wav")
+            audio_io.write_wav(p, y, audio_io.PROJECT_SR, 24)
+            written.append(p)
+        if not written:
+            self._err("没有可导出的轨道（全部静音或文件缺失）")
+            return
+        self._json({"ok": True, "dir": out_dir, "files": written})
+
+    def _open_folder(self, payload: dict):
+        target = os.path.normpath(payload.get("path") or project.EXPORT_DIR)
+        root = os.path.normpath(project.DATA)
+        try:
+            inside = os.path.commonpath([target, root]) == root
+        except ValueError:
+            inside = False
+        if not inside:
+            self._err("只允许打开工程目录内的文件夹", 403)
+            return
+        if not os.path.isdir(target):
+            self._err("目录不存在", 404)
+            return
+        try:
+            os.startfile(target)  # type: ignore[attr-defined]
+            self._json({"ok": True})
+        except Exception as e:
+            self._err(f"打开失败：{e}")
+
+    # ------------------------------------------------------------ 文件资料（标签 / 封面）
+    def _tag_path(self, q: dict) -> str | None:
+        """取前端传来的文件路径：既接受 path= 绝对路径，也接受 trackId=（工程音轨）。"""
+        p = (q.get("path") or [""])[0].strip()
+        if not p:
+            tid = (q.get("trackId") or [""])[0].strip()
+            if tid:
+                tr = project.find(project.load(), tid)
+                if tr:
+                    p = os.path.join(project.TRACK_DIR, tr["file"])
+        if not p:
+            return None
+        return os.path.normpath(os.path.abspath(p))
+
+    def _tag_read(self, q: dict):
+        path = self._tag_path(q)
+        if not path:
+            self._err("缺少 path 或 trackId")
+            return
+        self._json({"ok": True, "info": tags.read(path),
+                    "mutagen": tags.has_mutagen()})
+
+    def _tag_cover(self, q: dict):
+        path = self._tag_path(q)
+        got = tags.read_cover_raw(path) if path else None
+        if not got:
+            self._err("没有封面", 404)
+            return
+        self._send(200, got[0], got[1])
+
+    def _tag_list(self, q: dict):
+        """列文件：source=project（工程音轨）或 dir=（扫目录）。带每个文件的关键标签。"""
+        src = (q.get("source") or ["project"])[0]
+        files: list[str] = []
+        names: dict[str, str] = {}
+        ids: dict[str, str] = {}
+        base = None
+        truncated = False
+        if src == "project":
+            for tr in project.load()["tracks"]:
+                p = os.path.join(project.TRACK_DIR, tr["file"])
+                files.append(p)
+                names[p] = tr["name"]
+                ids[p] = tr["id"]
+        else:
+            d = os.path.normpath(os.path.abspath((q.get("dir") or [""])[0].strip() or project.DATA))
+            rec = (q.get("recursive") or ["1"])[0] not in ("0", "false", "")
+            sc = tags.scan(d, recursive=rec)
+            if not sc.get("ok"):
+                self._err(sc.get("error") or "扫描失败")
+                return
+            files = sc["files"]
+            base = d
+            truncated = bool(sc.get("truncated"))
+        items = []
+        for f in files:
+            info = tags.read(f)
+            items.append({
+                "path": f, "name": info["name"], "ok": info["ok"], "error": info["error"],
+                "trackName": names.get(f), "trackId": ids.get(f),
+                "tags": info["tags"], "cover": info["cover"], "tech": info["tech"],
+            })
+        self._json({"ok": True, "source": src, "dir": base, "truncated": truncated,
+                    "files": items, "mutagen": tags.has_mutagen()})
+
+    def _tag_write(self, payload: dict):
+        """批量写入：只写前端给出的字段；封面支持 keep / set(base64) / remove。"""
+        if not tags.has_mutagen():
+            self._err("没有安装 mutagen，无法写入资料（python -m pip install mutagen）")
+            return
+        paths = payload.get("paths") or []
+        if isinstance(payload.get("path"), str):
+            paths = [payload["path"]]
+        paths = [os.path.normpath(os.path.abspath(str(p))) for p in paths if str(p).strip()]
+        if not paths:
+            self._err("没有指定文件")
+            return
+        raw_tags = payload.get("tags") or {}
+        clean_tags = {k: str(v) for k, v in raw_tags.items()
+                      if k in tags.FIELD_LABEL and v is not None} if isinstance(raw_tags, dict) else {}
+        action = str(payload.get("coverAction") or "keep")
+        cover = None
+        if action == "set":
+            data = (payload.get("cover") or "")
+            try:
+                cover = base64.b64decode(data, validate=True) if data else None
+            except Exception:
+                self._err("封面数据不是合法的 base64")
+                return
+            if not cover:
+                self._err("封面数据为空")
+                return
+        results = []
+        for p in paths:
+            r = tags.write(p, clean_tags, cover=cover, cover_action=action)
+            r["path"] = p
+            r["name"] = os.path.basename(p)
+            if r.get("ok"):
+                r["info"] = tags.read(p)
+            results.append(r)
+        bad = [r for r in results if not r.get("ok")]
+        self._json({"ok": not bad, "written": len(results) - len(bad),
+                    "failed": len(bad), "results": results,
+                    "error": bad[0]["error"] if bad else None})
+
+    # ------------------------------------------------------------ ACE-Step 外挂
+    def _ace_config(self, payload: dict):
+        cfg = ace.save_config(payload or {})
+        info = ace.probe(cfg)
+        self._json({"ok": True, "config": {k: cfg[k] for k in
+                                           ("base", "model", "inference_steps", "audio_format")},
+                    "has_key": bool(cfg.get("api_key")),
+                    "reachable": info["reachable"], "models": info["models"],
+                    "error": info["error"]})
+
+    def _ace_test(self, payload: dict):
+        patch = {k: v for k, v in (payload or {}).items() if k in ace.DEFAULT}
+        cfg = ace.load_config()
+        cfg.update(patch)
+        info = ace.probe(cfg)
+        self._json({"ok": True, "reachable": info["reachable"],
+                    "models": info["models"], "error": info["error"],
+                    "base": info["base"]})
+
+    def _ace_generate(self, payload: dict):
+        prompt = (payload.get("prompt") or "").strip()
+        if not prompt:
+            self._err("请先写一句提示词（风格、乐器、情绪）", 400)
+            return
+        try:
+            duration = float(payload.get("duration") or 30)
+        except (TypeError, ValueError):
+            duration = 30.0
+        bpm = payload.get("bpm")
+        try:
+            bpm = int(bpm) if bpm else None
+        except (TypeError, ValueError):
+            bpm = None
+        res = ace.probe()
+        if not res["reachable"]:
+            self._err(f"连不上 ACE-Step 服务（{res['base']}）：{res['error'] or '请先在设置里填服务地址'}", 502)
+            return
+        try:
+            job = ace.submit(prompt, lyrics=payload.get("lyrics") or "",
+                             duration=duration, bpm=bpm,
+                             key_scale=payload.get("keyScale") or "",
+                             time_signature=payload.get("timeSignature") or "",
+                             steps=payload.get("steps"), model=payload.get("model"))
+        except Exception as e:  # noqa: BLE001
+            self._err(f"提交任务失败：{e}", 502)
+            return
+        self._json({"ok": True, "taskId": job["task_id"],
+                    "queuePosition": job.get("queue_position")})
+
+    def _ace_status(self, payload: dict):
+        task_id = (payload.get("taskId") or "").strip()
+        if not task_id:
+            self._err("缺少 taskId", 400)
+            return
+        try:
+            st = ace.query(task_id)
+        except Exception as e:  # noqa: BLE001
+            self._err(f"查询失败：{e}", 502)
+            return
+        if not st["files"]:
+            self._json({"ok": True, "done": False, "status": st["status"],
+                        "label": st["label"], "progress": st["progress"]})
+            return
+
+        src = st["files"][0]
+        fname = f"{project.new_id('ai')}.wav"
+        dst = os.path.join(project.TRACK_DIR, fname)
+        try:
+            ace.fetch_audio(src, dst)
+            x, sr = audio_io.read_wav_file(dst)
+        except Exception as e:  # noqa: BLE001
+            self._err(f"取回音频失败：{e}", 502)
+            return
+        if sr != audio_io.PROJECT_SR:
+            x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
+            audio_io.write_wav(dst, x, audio_io.PROJECT_SR, 24)
+        state = project.load()
+        name = (payload.get("name") or "AI 生成").strip()[:40] or "AI 生成"
+        tr = project.add_track(state, name=name, file=fname,
+                               duration=audio_io.duration_of(x, audio_io.PROJECT_SR),
+                               kind="ai", color="#34D399", start=float(payload.get("start") or 0.0))
+        self._json({"ok": True, "done": True, "status": st["status"],
+                    "track": tr, "state": project.load(), "source": src})
+
+
+def gc_orphan_audio(min_age: float = 3600.0) -> int:
+    """清掉 data\\tracks 里已经不被工程引用的音频（超过 1 小时的旧残留）。
+
+    只删工程没引用的文件，且必须足够旧 —— 避免把正在写入/刚生成的轨误删。
+    """
+    try:
+        state = project.load()
+        used = {t.get("file") for t in state.get("tracks", [])}
+        now = time.time()
+        n = 0
+        for f in os.listdir(project.TRACK_DIR):
+            if not f.lower().endswith((".wav", ".mp3", ".flac")):
+                continue
+            if f in used:
+                continue
+            p = os.path.join(project.TRACK_DIR, f)
+            try:
+                if now - os.path.getmtime(p) < min_age:
+                    continue
+                os.remove(p)
+                n += 1
+            except OSError:
+                pass
+        return n
+    except Exception:
+        return 0
+
+
+def main():
+    project.ensure_dirs()
+    n_orphan = gc_orphan_audio()
+    srv = ThreadingHTTPServer((HOST, PORT), Api)
+    srv.daemon_threads = True
+    url = f"http://{HOST}:{PORT}/"
+    print("=" * 58)
+    print("  StemLab · 本地多轨编曲工作台")
+    print(f"  地址: {url}")
+    print(f"  工程目录: {BASE}")
+    if n_orphan:
+        print(f"  已清理 {n_orphan} 个无主音频文件（data\\tracks 里工程没引用的旧文件）")
+    print(f"  分轨引擎: DSP（本机）{' + Demucs' if dsp.demucs_available() else ''}")
+    print("  关闭本窗口即停止服务")
+    print("=" * 58)
+    threading.Timer(0.9, lambda: None if os.environ.get("STEMLAB_NO_BROWSER") else webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

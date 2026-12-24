@@ -1,0 +1,61 @@
+export async function req(url, opts) {
+  const res = await fetch(url, opts);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error(`服务无响应 (${res.status})`);
+  }
+  if (!res.ok || data.ok === false) throw new Error(data.error || `请求失败 ${res.status}`);
+  return data;
+}
+
+const json = (obj) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(obj),
+});
+
+export const api = {
+  state: () => req('/api/state').then((d) => d.state),
+  caps: () => req('/api/caps'),
+  upload: (name, blob) =>
+    req('/api/tracks?name=' + encodeURIComponent(name), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: blob,
+    }),
+  patchTrack: (id, patch) =>
+    req('/api/tracks/' + id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  deleteTrack: (id) => req('/api/tracks/' + id, { method: 'DELETE' }),
+  patchProject: (patch) =>
+    req('/api/project', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  separate: (payload) => req('/api/separate', json(payload)),
+  arrange: (payload) => req('/api/arrange', json(payload)),
+  analyze: (trackId) => req('/api/analyze?trackId=' + encodeURIComponent(trackId)),
+  tune: (payload) => req('/api/tune', json(payload)),
+  harmony: (payload) => req('/api/harmony', json(payload)),
+  exportMix: (payload) => req('/api/export', json(payload)),
+  exportStems: (payload) => req('/api/export_stems', json(payload)),
+  openFolder: (path) => req('/api/open', json({ path })),
+  reset: () => req('/api/reset', { method: 'POST' }),
+  samples: () => req('/api/samples'),
+  ace: () => req('/api/ace'),
+  aceConfig: (payload) => req('/api/ace/config', json(payload)),
+  aceTest: (payload) => req('/api/ace/test', json(payload)),
+  aceGenerate: (payload) => req('/api/ace/generate', json(payload)),
+  aceStatus: (payload) => req('/api/ace/status', json(payload)),
+  tagList: (params) => req('/api/tag/list?' + new URLSearchParams(params)),
+  tagRead: (params) => req('/api/tag?' + new URLSearchParams(params)),
+  tagWrite: (payload) => req('/api/tag', json(payload)),
+  tagCoverUrl: (params) =>
+    '/api/tag/cover?' + new URLSearchParams({ ...params, t: String(Date.now()) }),
+};

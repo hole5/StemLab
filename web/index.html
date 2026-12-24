@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StemLab · 多轨编曲工作台</title>
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <rect x="2.5" y="9" width="2.6" height="6" rx="1.3" fill="currentColor"/>
+        <rect x="7.4" y="5" width="2.6" height="14" rx="1.3" fill="currentColor" opacity=".85"/>
+        <rect x="12.3" y="2.5" width="2.6" height="19" rx="1.3" fill="currentColor"/>
+        <rect x="17.2" y="7" width="2.6" height="10" rx="1.3" fill="currentColor" opacity=".85"/>
+      </svg>
+    </div>
+    <div class="brand-txt">
+      <strong>StemLab</strong>
+      <span>LOCAL STUDIO</span>
+    </div>
+  </div>
+
+  <div class="proj">
+    <input id="projName" class="proj-name" value="未命名工程" spellcheck="false" maxlength="40">
+    <div class="proj-meta"><span id="trackCount">0 轨</span><i>·</i><span id="projLen">00:00</span><i>·</i><span id="srLabel">48 kHz</span></div>
+  </div>
+
+  <div class="actions">
+    <span class="badge">本机处理 · 音频不上传</span>
+    <button class="btn ghost" id="btnNew" title="清空当前工程"><span class="lbl">新建</span></button>
+    <button class="btn" id="btnImport">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 16V4m0 0L7 9m5-5 5 5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+      <span class="lbl">导入音轨</span>
+    </button>
+    <button class="btn" id="btnSeparate">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 20V10M12 10 6 4m6 6 6-6" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span class="lbl">快速分轨</span>
+    </button>
+    <button class="btn" id="btnArrange">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M5 4v16M12 4v16M19 4v16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="5" cy="9" r="2.2" fill="currentColor"/><circle cx="12" cy="15" r="2.2" fill="currentColor"/><circle cx="19" cy="7" r="2.2" fill="currentColor"/></svg>
+      <span class="lbl">AI 编曲</span>
+    </button>
+    <button class="btn" id="btnAI">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
+      <span class="lbl">AI 生成</span>
+    </button>
+    <button class="btn" id="btnTune">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 15c2.6 0 3.2-6 5.6-6S13 16 15.4 16 18.5 9 20 9" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".55"/></svg>
+      <span class="lbl">修音 · 和声</span>
+    </button>
+    <button class="btn" id="btnTags" title="改音频文件的标题 / 艺术家 / 专辑 / 封面等资料">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 7h16M4 12h10M4 17h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18.5" cy="12" r="2.2" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
+      <span class="lbl">文件资料</span>
+    </button>
+    <button class="btn primary" id="btnExport">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 4v12m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 18v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round"/></svg>
+      <span class="lbl">导出</span>
+    </button>
+  </div>
+</header>
+
+<main class="stage">
+  <div class="timeline-scroll" id="scroll">
+    <div class="tl-inner" id="tlInner">
+      <div class="ruler-row">
+        <div class="ruler-pad"><span>轨道</span><em id="zoomHint"></em></div>
+        <canvas class="ruler" id="ruler" title="滚轮缩放时间轴，拖动则定位播放头"></canvas>
+      </div>
+      <div class="lanes" id="lanes"></div>
+      <div class="playhead" id="playhead"><i></i></div>
+    </div>
+    <div class="empty" id="empty">
+      <div class="empty-card">
+        <div class="empty-icon">
+          <svg viewBox="0 0 48 48" width="34" height="34"><path d="M10 30V18m7 16V14m7 22V12m7 18V16m7 10v-4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+        </div>
+        <h1>把歌丢进来，开始编</h1>
+        <p>支持 WAV / MP3 / FLAC / M4A。导入后可一键分成人声·鼓·贝斯·其他，<br>或用 AI 编曲补上鼓组、贝斯、和弦铺底与琶音。</p>
+        <button class="btn primary" id="btnImport2">导入音轨</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<section class="mixer" id="mixer">
+  <div class="mixer-head">
+    <span>混音台</span>
+    <button class="icon" id="mixerClose" title="收起">✕</button>
+  </div>
+  <div class="strips" id="strips"></div>
+</section>
+
+<footer class="transport">
+  <div class="tgroup">
+    <button class="tbtn play" id="btnPlay" title="播放 / 暂停（空格）">
+      <svg id="icoPlay" viewBox="0 0 24 24" width="16" height="16"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>
+    </button>
+    <button class="tbtn" id="btnStop" title="停止并回到开头">
+      <svg viewBox="0 0 24 24" width="14" height="14"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+    </button>
+  </div>
+
+  <div class="time"><span id="curTime">00:00.00</span><i>/</i><span id="totalTime">00:00.00</span></div>
+
+  <div class="tempo">
+    <label>BPM</label>
+    <input id="bpmInput" type="number" min="40" max="220" step="1" value="96">
+  </div>
+
+  <div class="master">
+    <label>MASTER</label>
+    <input id="masterVol" type="range" min="0" max="1.3" step="0.01" value="1">
+    <span id="masterDb">0.0 dB</span>
+  </div>
+
+  <div class="zoomer">
+    <label>缩放</label>
+    <input id="zoom" type="range" min="1.2" max="200" step="0.5" value="26" title="拖动缩放时间轴；刻度尺上滚轮也能缩放">
+    <button class="zoomfit" id="zoomFit" title="缩放到整首歌都看得见">全曲</button>
+  </div>
+
+  <button class="btn ghost small" id="btnMixer">混音台</button>
+  <div class="hint" id="hint">空格播放 · 双击轨名重命名</div>
+</footer>
+
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <h2 id="drawerTitle">工具</h2>
+    <button class="icon" id="drawerClose">✕</button>
+  </div>
+  <div class="drawer-body">
+
+    <section class="panel" data-panel="separate">
+      <p class="panel-desc">把一段完整混音拆成人声 / 鼓 / 贝斯 / 其他。计算全在本机完成，音频不会离开这台电脑。</p>
+      <label class="field"><span>源轨道</span><select id="sepTrack"></select></label>
+      <div class="field"><span>分离引擎</span>
+        <div class="seg" id="sepEngine">
+          <button data-v="dsp" class="on">DSP 快速</button>
+          <button data-v="demucs">Demucs 高质量</button>
+        </div>
+      </div>
+      <div class="field"><span>输出轨</span>
+        <div class="chips" id="sepStems">
+          <label class="chip"><input type="checkbox" value="vocals" checked><span>人声</span></label>
+          <label class="chip"><input type="checkbox" value="drums" checked><span>鼓组</span></label>
+          <label class="chip"><input type="checkbox" value="bass" checked><span>贝斯</span></label>
+          <label class="chip"><input type="checkbox" value="other" checked><span>其他</span></label>
+        </div>
+      </div>
+      <button class="btn primary wide" id="sepRun">开始分轨</button>
+      <p class="note" id="sepNote">DSP 分轨是快速预览级：鼓/贝斯分离较干净，人声轨会带少量伴奏串音。需要更高质量可自行 <code>pip install demucs</code> 后选 Demucs。</p>
+    </section>
+
+    <section class="panel" data-panel="arrange">
+      <p class="panel-desc">按速度、调性和和弦走向生成鼓组、贝斯、和弦铺底与琶音。<b>四轨都优先用真实乐器库</b>（鼓组是真实原声套鼓，最多 36 层力度 + 4 路轮换；和弦/贝斯/琶音是多层采样），"演奏感"越大，时值/力度/音高的偏差越像真人演奏。生成后就是普通音轨，可任意调音量、声像、裁剪。</p>
+      <div class="grid2">
+        <label class="field"><span>风格</span><select id="arrGenre"></select></label>
+        <label class="field"><span>小节数</span><input id="arrBars" type="number" min="1" max="64" value="8"></label>
+        <label class="field"><span>调性</span><select id="arrKey"></select></label>
+        <label class="field"><span>音阶</span><select id="arrScale">
+          <option value="major">大调 Major</option>
+          <option value="minor">小调 Minor</option>
+          <option value="dorian">多利亚 Dorian</option>
+          <option value="mixolydian">混合利底亚 Mixolydian</option>
+        </select></label>
+      </div>
+      <label class="field"><span>和弦走向</span><input id="arrProg" value="I-V-vi-IV" placeholder="I-V-vi-IV"></label>
+      <div class="field"><span>音源</span>
+        <div class="seg" id="arrSource">
+          <button data-v="sample" class="on" title="优先用真实音源；samples 里的一次性鼓采样只在没装套鼓时兜底">采样优先</button>
+          <button data-v="synth" title="全部用内置合成器，不读任何采样">纯合成</button>
+        </div>
+      </div>
+      <p class="note" id="arrSampleLine">采样库：读取中…</p>
+      <label class="field"><span>演奏感 Humanize <em id="arrHumV">35%</em></span>
+        <input id="arrHum" type="range" min="0" max="1" step="0.05" value="0.35"></label>
+      <p class="note" id="arrInstLine">真实乐器：读取中…</p>
+      <div class="field"><span>生成声部</span>
+        <div class="chips" id="arrParts">
+          <label class="chip"><input type="checkbox" value="drums" checked><span>鼓组</span></label>
+          <label class="chip"><input type="checkbox" value="bass" checked><span>贝斯</span></label>
+          <label class="chip"><input type="checkbox" value="chords" checked><span>和弦</span></label>
+          <label class="chip"><input type="checkbox" value="arp" checked><span>琶音</span></label>
+        </div>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>放置起点（秒）</span><input id="arrStart" type="number" min="0" step="0.5" value="0"></label>
+        <label class="field"><span>起点对齐</span><select id="arrAlign">
+          <option value="0">从头开始</option>
+          <option value="end">接在现有内容之后</option>
+        </select></label>
+      </div>
+      <button class="btn primary wide" id="arrRun">生成编曲</button>
+      <p class="note">风格：流行 / 电子 / 摇滚 / Lo-fi / 抒情。走向用小节号（罗马数字），例如 <code>I-V-vi-IV</code>、<code>i-VI-III-VII</code>。</p>
+    </section>
+
+    <section class="panel" data-panel="fx">
+      <p class="panel-desc">每轨插入效果器：EQ → 压缩 → 饱和 → 延迟 → 混响发送。同一组参数既驱动实时试听，也驱动导出，听到什么就导出什么。</p>
+      <label class="field"><span>当前轨道</span><select id="fxTrack"></select></label>
+      <label class="field"><span>预设</span><select id="fxPreset"></select></label>
+      <div id="fxTrackFields"></div>
+      <div class="fxsep"></div>
+      <h3 class="panel-sub">母带 / 总线（全局）</h3>
+      <div id="fxMasterFields"></div>
+      <p class="note" id="fxNote">母带限幅：实时用浏览器前馈压缩器近似，导出用前瞻峰值限幅。混响是全局总线，各轨只给发送量。磁带 / 噪声床 / 漂移三组是"人味链"：默认开、参数很小，实时试听是近似实现，导出走 engine/fx.py 的完整版本。</p>
+    </section>
+
+    <section class="panel" data-panel="tune">
+      <p class="panel-desc">先分析人声音高，再按调式把每个音吸附到正确音级，生成一条新的修音轨（原轨保留，方便 A/B）。修正量按"修正速度"做滑音过渡，颤音和共振峰都保留，不是硬贴钢琴。</p>
+      <label class="field"><span>源轨道（人声）</span><select id="tuneTrack"></select></label>
+      <div class="grid2">
+        <label class="field"><span>调性</span><select id="tuneKey"></select></label>
+        <label class="field"><span>音阶</span><select id="tuneScale"></select></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>修正强度 <em id="tuneStrV">100%</em></span>
+          <input id="tuneStr" type="range" min="0" max="1.2" step="0.05" value="1"></label>
+        <label class="field"><span>修正速度 <em id="tuneSpdV">25 ms</em></span>
+          <input id="tuneSpd" type="range" min="5" max="120" step="5" value="25"></label>
+      </div>
+      <label class="field"><span>最大修正 <em id="tuneMaxV">±100 音分</em></span>
+        <input id="tuneMax" type="range" min="20" max="200" step="10" value="100"></label>
+      <div class="pitchbox">
+        <span class="pitchtip" id="tuneTip">点「分析音高」，这里会画出真实音高曲线与目标音级</span>
+        <canvas id="tuneCanvas"></canvas>
+      </div>
+      <div class="row">
+        <button class="btn wide" id="tuneAnalyze">分析音高</button>
+        <button class="btn primary wide" id="tuneRun">生成修音轨</button>
+      </div>
+      <div class="result" id="tuneResult"></div>
+
+      <div class="fxsep"></div>
+      <h3 class="panel-sub">和声生成</h3>
+      <p class="panel-desc">从当前轨道按调式派生出真实移调的和声声部，每个声部单独成轨，各自微失谐、独立声像与延迟，混起来才像真的有几个人在跟唱。</p>
+      <div class="chips" id="harmVoices">
+        <label class="chip"><input type="checkbox" value="up3" checked><span>三度上</span></label>
+        <label class="chip"><input type="checkbox" value="down3"><span>三度下</span></label>
+        <label class="chip"><input type="checkbox" value="up5" checked><span>五度上</span></label>
+        <label class="chip"><input type="checkbox" value="down8"><span>八度下</span></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>和声音量 <em id="harmGainV">60%</em></span>
+          <input id="harmGain" type="range" min="0.1" max="1" step="0.05" value="0.6"></label>
+        <label class="field"><span>声像展开 <em id="harmSpreadV">60%</em></span>
+          <input id="harmSpread" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>微失谐（音分）</span><input id="harmDetune" type="number" min="0" max="30" step="1" value="7"></label>
+        <label class="field"><span>延迟错位（ms）</span><input id="harmDelay" type="number" min="0" max="60" step="1" value="14"></label>
+      </div>
+      <button class="btn primary wide" id="harmRun">生成和声</button>
+      <p class="note">三度 / 五度用保共振峰的 PSOLA，八度下用颗粒重采样（音色会变厚，正好当一个独立声部）。冷启动 3–5 分钟的歌大约十几秒到几十秒。</p>
+    </section>
+
+    <section class="panel" data-panel="ai">
+      <p class="panel-desc">接一个 ACE-Step 1.5 服务（本机 <code>:8001</code>，或你自己的云主机），用一句话生成 10–60 秒的伴奏，生成完自动变成一条普通音轨，可以继续分轨、调音量、拼接。</p>
+      <label class="field"><span>服务地址</span><input id="aceBase" placeholder="http://127.0.0.1:8001" spellcheck="false"></label>
+      <label class="field"><span>API Key（可选，留空表示不需要）</span><input id="aceKey" type="password" placeholder="服务端没设鉴权就不用填"></label>
+      <label class="field"><span>提示词</span>
+        <textarea id="acePrompt" rows="3" placeholder="例：warm lofi hiphop, dusty piano, soft brushed drums, 90 bpm, no vocals"></textarea>
+      </label>
+      <div class="grid2">
+        <label class="field"><span>时长（秒）</span><input id="aceDur" type="number" min="8" max="240" step="2" value="30"></label>
+        <label class="field"><span>步数</span><input id="aceSteps" type="number" min="1" max="60" value="8"></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>BPM</span><input id="aceBpm" type="number" min="40" max="220" value="96"></label>
+        <label class="field"><span>轨道名</span><input id="aceName" value="AI 生成" maxlength="40"></label>
+      </div>
+      <div class="row">
+        <button class="btn wide" id="aceTest">测试连接</button>
+        <button class="btn primary wide" id="aceRun">开始生成</button>
+      </div>
+      <div class="result" id="aceResult"></div>
+      <p class="note" id="aceHint">本机没装 ACE-Step 也没关系：面板可以指向任何兼容该协议的服务。安装与显存档位见 <code>docs\\ACE-Step接入.md</code>。</p>
+    </section>
+
+    <section class="panel" data-panel="export">
+      <label class="field"><span>文件名</span><input id="expName" value="mixdown"></label>
+      <div class="field"><span>格式</span>
+        <div class="seg" id="expFmt">
+          <button data-v="wav" class="on">WAV 24bit</button>
+          <button data-v="mp3">MP3 320k</button>
+        </div>
+      </div>
+      <button class="btn primary wide" id="expRun">导出混音</button>
+      <button class="btn wide" id="expStems">导出分轨（每轨一个文件）</button>
+      <div class="result" id="expResult"></div>
+      <p class="note">输出目录：<code id="expDir">D:\StemLab\data\exports</code></p>
+      <p class="note" id="ffLine">解码器：检测中…</p>
+    </section>
+
+    <section class="panel" data-panel="tags">
+      <p class="panel-desc">改文件的标题 / 艺术家 / 专辑 / 年份 / 流派 / 封面等资料，直接写进音频文件本身（MP3 · WAV · FLAC · M4A · OGG）。点一行读取；Ctrl 点加选、Shift 点选一片，可批量写入。</p>
+
+      <div class="tag-src">
+        <div class="seg" id="tagSource">
+          <button data-v="project" class="on">工程音轨</button>
+          <button data-v="dir">文件夹</button>
+        </div>
+        <input id="tagDir" class="tag-dir" placeholder="D:\Download\备份" spellcheck="false">
+        <button class="btn small" id="tagScan">扫描</button>
+      </div>
+
+      <div class="tag-cols">
+        <div class="tag-form">
+          <div class="tag-head" id="tagSelInfo">未选择文件</div>
+          <p class="note" id="tagRead">—</p>
+
+          <label class="field"><span>标题</span><input id="tg_title" data-tag="title" spellcheck="false"></label>
+          <label class="field"><span>艺术家</span><input id="tg_artist" data-tag="artist" spellcheck="false"></label>
+          <label class="field"><span>专辑</span><input id="tg_album" data-tag="album" spellcheck="false"></label>
+          <label class="field"><span>专辑艺术家</span><input id="tg_albumartist" data-tag="albumartist" spellcheck="false"></label>
+          <label class="field"><span>作曲家</span><input id="tg_composer" data-tag="composer" spellcheck="false"></label>
+          <div class="grid2">
+            <label class="field"><span>年份</span><input id="tg_year" data-tag="year" spellcheck="false" placeholder="20261223"></label>
+            <label class="field"><span>音轨号</span><input id="tg_track" data-tag="track" spellcheck="false" placeholder="3/12"></label>
+          </div>
+          <div class="grid2">
+            <label class="field"><span>CD 号</span><input id="tg_disc" data-tag="disc" spellcheck="false" placeholder="1/1"></label>
+            <label class="field"><span>流派</span><input id="tg_genre" data-tag="genre" spellcheck="false" placeholder="Rock &amp; Roll"></label>
+          </div>
+          <label class="field wide"><span>注释</span><textarea id="tg_comment" data-tag="comment" rows="2" spellcheck="false"></textarea></label>
+
+          <div class="tag-cover">
+            <div class="cover-box" id="tagCoverBox"><span>无封面</span></div>
+            <div class="cover-side">
+              <input type="file" id="tagCoverFile" accept="image/*" hidden>
+              <button class="btn small" id="tagCoverPick">选择封面…</button>
+              <button class="btn small" id="tagCoverDel">删除封面</button>
+              <p class="note" id="tagCoverMeta">支持 JPG / PNG</p>
+            </div>
+          </div>
+
+          <label class="tag-sync"><input type="checkbox" id="tagSyncName" checked><span>同时用作工程轨道名</span></label>
+
+          <div class="row">
+            <button class="btn primary" id="tagSave">保存到选中文件</button>
+            <button class="btn" id="tagReload">重新读取</button>
+          </div>
+          <div class="result" id="tagResult"></div>
+        </div>
+
+        <div class="tag-table-wrap">
+          <table class="tag-table">
+            <thead><tr>
+              <th style="width:30%">文件名</th><th style="width:74px">格式</th>
+              <th>标题</th><th>艺术家</th><th>专辑</th>
+              <th style="width:78px">年份</th><th style="width:104px">流派</th>
+              <th style="width:56px">时长</th>
+            </tr></thead>
+            <tbody id="tagRows"></tbody>
+          </table>
+          <p class="note" id="tagFoot">—</p>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</aside>
+
+<div class="scrim" id="scrim"></div>
+
+<div class="drop" id="drop">
+  <div class="drop-card">
+    <svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 16V4m0 0L7 9m5-5 5 5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <strong>释放以导入音频</strong>
+    <span>WAV / MP3 / FLAC / M4A / OGG</span>
+  </div>
+</div>
+
+<div class="busy" id="busy">
+  <div class="busy-card">
+    <div class="spinner"></div>
+    <div class="busy-text" id="busyText">处理中…</div>
+    <div class="busy-sub" id="busySub"></div>
+  </div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h3 id="modalTitle">确认操作</h3>
+    <p id="modalDesc"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="modalNo">取消</button>
+      <button class="btn primary" id="modalYes">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<input type="file" id="fileInput" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.aac" multiple hidden>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# 必需：全部 DSP、混音、编曲、导出都依赖
+numpy>=1.24
+
+# 可选：导出 MP3（不装则只能导出 WAV；start.bat 会自动装）
+lameenc>=1.6
+
+# 可选：「文件资料」读写标签与封面（GPL-2.0-or-later，见 NOTICE.md）
+mutagen>=1.47
+
+# 可选：tools/fetch_instruments.py 安装采样库时读取 FLAC
+soundfile>=0.12
+
+# 注意：Demucs 神经网络分轨不在本文件里。它需要独立环境（torch 体积大），
+# 用 tools\install-demucs.bat 装到 venv-demucs\，详见 README。

@@ -1,0 +1,22 @@
+# ---- 运行产物 / 本地数据（绝不提交） ----
+data/
+
+# ---- 第三方大件（运行时下载，不进仓库） ----
+samples/
+bin/
+venv-demucs/
+.venv/
+venv/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

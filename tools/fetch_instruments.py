@@ -1,0 +1,355 @@
+"""下载真实乐器多层采样库（CC0 / Public Domain），装进 samples\\ 供编曲使用。
+
+用法：
+    python tools\\fetch_instruments.py            :: 装全部（约 360 MB 下载）
+    python tools\\fetch_instruments.py piano      :: 只装某一个
+    python tools\\fetch_instruments.py --list     :: 只看有哪些
+
+每个库落地成：samples\\<id>\\<sfz + 采样目录> + CREDITS.txt
+
+- FLAC 会转成 24bit WAV（运行时不依赖 soundfile / libFLAC，只用 numpy）
+- sfz 里的 .flac 引用会同步改写成 .wav
+- 已存在的库默认跳过（--force 重装）
+
+需要的额外依赖只在"下载这一步"用到：soundfile（读 FLAC）。跑的时候：
+    python -m pip install soundfile
+"""
+from __future__ import annotations
+
+import io
+import math
+import os
+import re
+import shutil
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(ROOT, "samples")
+
+LIBS = [
+    {
+        "id": "piano",
+        "repo": "sfzinstruments/SplendidGrandPiano",
+        "sfz": "Splendid Grand Piano.sfz",
+        "license": "Public Domain（AKAI 采样，kinwie 转 SFZ）",
+        "why": "多层力度的原声三角钢琴，用于和弦铺底与钢琴声部",
+    },
+    {
+        "id": "bass",
+        "repo": "sfzinstruments/karoryfer.swagbass",
+        "sfz": "swagbass_clean.sfz",
+        "license": "CC0-1.0（Karoryfer Samples）",
+        "why": "真实电贝斯，5 路 round-robin + 多力度层",
+    },
+    {
+        "id": "guitar",
+        "repo": "sfzinstruments/karoryfer.emilyguitar",
+        "sfz": "emily_clean.sfz",
+        "license": "CC0-1.0（Karoryfer Samples）",
+        "why": "真实电吉他（clean），用于琶音与分解和弦",
+    },
+    {
+        "id": "drums",
+        "repo": "sfzinstruments/virtuosity_drums",
+        "sfz": "kit.sfz",
+        "license": "CC0-1.0（Versilian Studios / Sam Gossner，Virtuosity Drums）",
+        "why": "真实原声套鼓（Overhead 立体声麦），最多 16 层力度 + 4 路轮换",
+        "sparse": True,
+    },
+]
+
+# 套鼓只装这几件、这几支麦（整库 1.4 GB 有 7 支麦，Overhead 一支就够编曲用）
+DRUMS_REPO = "sfzinstruments/virtuosity_drums"
+DRUMS_MIC = "oh"
+DRUMS_PIECES = [
+    # (映射文件, 部件名, GM 键位)
+    ("kick_snon_map", "kick", 36),
+    ("snare_center_map", "snare", 38),
+    ("snare_rimshot_map", "snare_rim", 40),
+    ("ltom_center_map", "ltom", 41),
+    ("hh_closed_map", "hh_closed", 42),
+    ("hh_pedal_map", "hh_pedal", 44),
+    ("hh_open_map", "hh_open", 46),
+    ("htom_center_map", "htom", 48),
+    ("crash_crash_map", "crash", 49),
+    ("ride_ride_map", "ride", 51),
+]
+
+# Overhead 麦拾到的电平差很大（oh 里军鼓比底鼓响 20 dB 以上），
+# 装的时候按"每件鼓最响那一层的峰值"把各件拉到统一目标，层与层之间的落差原样保留。
+DRUMS_TARGET = {
+    "kick": 0.95, "snare": 0.90, "snare_rim": 0.75, "ltom": 0.85, "htom": 0.85,
+    "hh_closed": 0.62, "hh_pedal": 0.55, "hh_open": 0.66, "crash": 0.60, "ride": 0.55,
+}
+
+UA = {"User-Agent": "StemLab/1.0 (local instrument fetcher)"}
+
+
+def _human(n: float) -> str:
+    return f"{n / 1048576:.1f} MB"
+
+
+def download(repo: str, dst_dir: str) -> None:
+    url = f"https://codeload.github.com/{repo}/zip/refs/heads/master"
+    print(f"    下载 {repo} …")
+    req = urllib.request.Request(url, headers=UA)
+    buf = io.BytesIO()
+    with urllib.request.urlopen(req, timeout=120) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            buf.write(chunk)
+            got += len(chunk)
+            if total:
+                print(f"\r    {_human(got)} / {_human(total)}  {got * 100 // total:3d}%", end="")
+    print()
+    buf.seek(0)
+    with zipfile.ZipFile(buf) as z:
+        z.extractall(dst_dir)
+
+
+def convert_flac(folder: str) -> tuple[int, int]:
+    """把文件夹里的 flac 转成 24bit WAV 并删掉原文件；返回 (转换数, 失败数)。"""
+    try:
+        import soundfile as sf
+    except ImportError:
+        raise SystemExit("需要 soundfile 才能转 FLAC：python -m pip install soundfile")
+    ok = bad = 0
+    for dirpath, _dirs, files in os.walk(folder):
+        for f in files:
+            if not f.lower().endswith(".flac"):
+                continue
+            src = os.path.join(dirpath, f)
+            dst = src[:-5] + ".wav"
+            try:
+                data, sr = sf.read(src, dtype="float32", always_2d=True)
+                sf.write(dst, data, sr, subtype="PCM_24")
+                os.remove(src)
+                ok += 1
+            except Exception as e:  # 单文件坏了不整体失败
+                bad += 1
+                print(f"    ! {f}: {e}")
+    return ok, bad
+
+
+def rewrite_sfz(folder: str) -> int:
+    """sfz 里对 .flac 的引用改写成 .wav（含 #define $EXT flac 这种写法）。"""
+    n = 0
+    for dirpath, _dirs, files in os.walk(folder):
+        for f in files:
+            if not f.lower().endswith(".sfz"):
+                continue
+            p = os.path.join(dirpath, f)
+            raw = open(p, "r", encoding="utf-8", errors="replace").read()
+            out = raw.replace(".flac", ".wav").replace(".FLAC", ".WAV")
+            # #define $EXT flac 这种没有扩展点号的也要改
+            out = out.replace("$EXT flac", "$EXT wav")
+            if out != raw:
+                open(p, "w", encoding="utf-8").write(out)
+                n += 1
+    return n
+
+
+def _http(url: str, timeout: int = 90) -> bytes:
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _parse_map(txt: str) -> list[dict]:
+    """解析 virtosity 那种只有 <region> sample= + lovel/hivel + seq_* 的映射文件。"""
+    out = []
+    for chunk in txt.split("<region>")[1:]:
+        ops = {}
+        for k, v in re.findall(r"([A-Za-z_][\w]*)\s*=\s*([^\s<]+)", chunk):
+            ops[k.lower()] = v
+        s = ops.get("sample")
+        if not s:
+            continue
+        out.append({
+            "sample": s,
+            "lovel": int(float(ops.get("lovel", 0))),
+            "hivel": int(float(ops.get("hivel", 127))),
+            "seq_length": int(float(ops.get("seq_length", 1))),
+            "seq_position": int(float(ops.get("seq_position", 1))),
+        })
+    return out
+
+
+def install_drums(lib: dict, force: bool = False) -> bool:
+    """套鼓走稀疏下载：只取需要的鼓件 + 单支麦，落成 kit.sfz + samples\\*.wav。"""
+    try:
+        import soundfile as sf
+    except ImportError:
+        raise SystemExit("需要 soundfile 才能转 FLAC：python -m pip install soundfile")
+    import concurrent.futures as cf
+
+    dst = os.path.join(LIB, lib["id"])
+    if os.path.isdir(dst) and not force and os.path.isfile(os.path.join(dst, "kit.sfz")):
+        print(f"  [跳过] {lib['id']} 已存在（--force 重装）")
+        return True
+
+    tmp = tempfile.mkdtemp(prefix="stemlab_drums_")
+    sdst = os.path.join(dst, "samples")
+    regions: list[dict] = []
+    jobs: dict[str, str] = {}
+    try:
+        for map_name, piece, key in DRUMS_PIECES:
+            url = (f"https://raw.githubusercontent.com/{DRUMS_REPO}/master/"
+                   f"Programs/mappings/{DRUMS_MIC}/{map_name}.sfz")
+            maps = _parse_map(_http(url).decode("utf-8", "replace"))
+            for m in maps:
+                rel = m["sample"].replace("\\", "/")
+                rel = rel[rel.find("Samples/"):]          # ../Samples/oh/...
+                fn = os.path.basename(rel)
+                jobs[fn] = f"https://raw.githubusercontent.com/{DRUMS_REPO}/master/{rel}"
+                regions.append({**m, "file": fn, "key": key, "piece": piece})
+            print(f"    {piece:10s} 映射 {len(maps):2d} 个 region")
+
+        print(f"    下载 {len(jobs)} 个采样（并发 8）…")
+        done = [0]
+
+        def grab(item):
+            fn, u = item
+            p = os.path.join(tmp, fn)
+            data = _http(u, timeout=180)
+            with open(p, "wb") as fh:
+                fh.write(data)
+            done[0] += 1
+            if done[0] % 20 == 0:
+                print(f"\r    {done[0]}/{len(jobs)}", end="")
+            return fn
+
+        with cf.ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(grab, jobs.items()))
+        print(f"\r    下载完成 {len(jobs)} 个" + " " * 12)
+
+        os.makedirs(sdst, exist_ok=True)
+        ok = bad = 0
+        for fn in jobs:
+            src = os.path.join(tmp, fn)
+            stem = os.path.splitext(fn)[0]
+            dst_wav = os.path.join(sdst, stem + ".wav")
+            try:
+                data, sr = sf.read(src, dtype="float32", always_2d=True)
+                sf.write(dst_wav, data, sr, subtype="PCM_24")
+                ok += 1
+            except Exception as e:
+                bad += 1
+                print(f"    ! {fn}: {e}")
+
+        # 生成 kit.sfz（key == pitch_keycenter，鼓件不做变速）
+        # 先量每件鼓最响那一层的峰值，换算成 volume 补偿，免得底鼓被 OH 麦录得太小听不见
+        peaks: dict[str, float] = {}
+        for r in regions:
+            stem = os.path.splitext(r["file"])[0]
+            p = os.path.join(sdst, stem + ".wav")
+            try:
+                x, _sr = sf.read(p, dtype="float32", always_2d=True)
+                peak = float(abs(x).max()) if x.size else 0.0
+            except Exception:
+                peak = 0.0
+            peaks[r["piece"]] = max(peaks.get(r["piece"], 0.0), peak)
+
+        gains: dict[str, float] = {}
+        for piece, pk in peaks.items():
+            target = DRUMS_TARGET.get(piece, 0.8)
+            if pk > 1e-6:
+                gains[piece] = max(0.0, min(36.0, 20.0 * math.log10(target / pk)))
+            else:
+                gains[piece] = 0.0
+        print("    各件电平补偿：" + "、".join(
+            f"{k} +{v:.1f}dB" for k, v in sorted(gains.items())))
+
+        lines = ["// StemLab 生成的套鼓定义（Virtuosity Drums / Overhead 麦 / CC0）",
+                 "// 每个 region 带 key=，不参与变速；力度层用 lovel/hivel 原样保留；",
+                 "// volume= 是按部件实测峰值做的电平补偿（OH 麦各件电平差很大）。", ""]
+        for r in regions:
+            stem = os.path.splitext(r["file"])[0]
+            line = (f"<region> sample=samples/{stem}.wav key={r['key']} "
+                    f"pitch_keycenter={r['key']} lovel={r['lovel']} hivel={r['hivel']} "
+                    f"volume={gains.get(r['piece'], 0.0):.2f}")
+            if r["seq_length"] > 1:
+                line += f" seq_length={r['seq_length']} seq_position={r['seq_position']}"
+            lines.append(line)
+        os.makedirs(dst, exist_ok=True)
+        with open(os.path.join(dst, "kit.sfz"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+        size = sum(os.path.getsize(os.path.join(dp, f))
+                   for dp, _dn, fs in os.walk(dst) for f in fs)
+        with open(os.path.join(dst, "CREDITS.txt"), "w", encoding="utf-8") as fh:
+            fh.write(f"drums — {lib['why']}\n"
+                     f"来源：https://github.com/{DRUMS_REPO}\n"
+                     f"授权：{lib['license']}\n"
+                     f"处理：StemLab tools/fetch_instruments.py（稀疏下载单支麦 + FLAC→24bit WAV）\n"
+                     f"鼓件：{', '.join(p for _m, p, _k in DRUMS_PIECES)}\n")
+        print(f"  [完成] drums   {_human(size):>9s}  {ok} 个采样"
+              f"{f'（失败 {bad}）' if bad else ''}  {len(regions)} 个 region")
+        return True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install(lib: dict, force: bool = False) -> bool:
+    if lib.get("sparse"):
+        return install_drums(lib, force)
+    dst = os.path.join(LIB, lib["id"])
+    if os.path.isdir(dst) and not force:
+        print(f"  [跳过] {lib['id']} 已存在（--force 重装）")
+        return True
+    tmp = tempfile.mkdtemp(prefix="stemlab_inst_")
+    try:
+        download(lib["repo"], tmp)
+        # zip 解出来会有一层 <repo>-master
+        inner = [os.path.join(tmp, d) for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
+        src = inner[0] if len(inner) == 1 else tmp
+        n_conv, n_bad = convert_flac(src)
+        n_sfz = rewrite_sfz(src)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        size = sum(os.path.getsize(os.path.join(dp, f))
+                   for dp, _dn, fs in os.walk(dst) for f in fs)
+        with open(os.path.join(dst, "CREDITS.txt"), "w", encoding="utf-8") as fh:
+            fh.write(f"{lib['id']} — {lib['why']}\n"
+                     f"来源：https://github.com/{lib['repo']}\n"
+                     f"授权：{lib['license']}\n"
+                     f"处理：StemLab tools/fetch_instruments.py（FLAC→24bit WAV）\n")
+        print(f"  [完成] {lib['id']:7s} {_human(size):>9s}  FLAC→WAV {n_conv} 个"
+              f"{f'（失败 {n_bad}）' if n_bad else ''}  改写 sfz {n_sfz} 个")
+        return True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if a]
+    if "--list" in args:
+        for lib in LIBS:
+            print(f"{lib['id']:8s} {lib['repo']:38s} {lib['license']}")
+            print(f"         {lib['why']}  （sfz: {lib['sfz']}）")
+        return 0
+    force = "--force" in args
+    want = [a for a in args if not a.startswith("-")]
+    libs = [l for l in LIBS if not want or l["id"] in want]
+    if not libs:
+        print(f"没有匹配的库：{want}（可选：{[l['id'] for l in LIBS]}）")
+        return 1
+    os.makedirs(LIB, exist_ok=True)
+    print(f"装到 {LIB}")
+    for lib in libs:
+        print(f"[{lib['id']}] {lib['why']}")
+        install(lib, force)
+    print("\n完成。刷新界面（或重启服务）后，「AI 编曲」会优先用这些真实乐器。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

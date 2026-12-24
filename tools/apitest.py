@@ -1,0 +1,634 @@
+"""接口回归测试：python tools/apitest.py [base_url]
+
+覆盖导入 / 分轨 / 编曲 / 改轨 / 效果器 / 修音和声 / 导出 / 删除 / 越权路径 / 参数健壮性。
+不依赖第三方库，只用标准库 urllib。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import struct
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8770"
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = os.path.join(HERE, "data", "_apitest")
+
+ok_n = 0
+fail_n = 0
+
+
+def check(name, cond, extra=""):
+    global ok_n, fail_n
+    if cond:
+        ok_n += 1
+        print(f"  PASS  {name}")
+    else:
+        fail_n += 1
+        print(f"  FAIL  {name} {extra}")
+
+
+def req(path, method="GET", body=None, ctype="application/json", timeout=600):
+    data = None
+    if body is not None:
+        data = body if isinstance(body, (bytes, bytearray)) else json.dumps(body).encode()
+    r = urllib.request.Request(BASE + path, data=data, method=method)
+    if data is not None:
+        r.add_header("Content-Type", ctype)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def jreq(path, method="GET", body=None, **kw):
+    code, raw = req(path, method, body, **kw)
+    try:
+        return code, json.loads(raw.decode())
+    except Exception:
+        return code, {"_raw": raw[:200]}
+
+
+def make_png(path, w=48, h=48, rgb=(80, 60, 200)):
+    """生成一张纯色 PNG（给封面写入用，不依赖 Pillow）。"""
+    import zlib
+
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    blob = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(blob)
+    return blob
+
+
+def make_info_wav(path, info, seconds=0.6, sr=44100):
+    """生成只带 RIFF LIST-INFO、没有 ID3 的 wav（录音/剪辑软件常见写法）。"""
+    import io as _io
+    import wave as _wave
+
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(b"\x00\x00\x00\x00" * int(seconds * sr))
+    raw = buf.getvalue()
+    body = raw[12:]
+    sub = b""
+    for key, value in info.items():
+        val = str(value).encode() + b"\x00"
+        sub += key.encode() + struct.pack("<I", len(val)) + val + (b"\x00" if len(val) % 2 else b"")
+    lst = b"INFO" + sub
+    chunk = b"LIST" + struct.pack("<I", len(lst)) + lst + (b"\x00" if len(lst) % 2 else b"")
+    out = b"RIFF" + struct.pack("<I", 4 + len(chunk) + len(body)) + b"WAVE" + chunk + body
+    with open(path, "wb") as f:
+        f.write(out)
+    return path
+
+
+def make_wav(path, seconds=1.0, sr=48000, freq=220.0, amp=0.4):
+    n = int(seconds * sr)
+    frames = bytearray()
+    import math
+    for i in range(n):
+        v = int(amp * 32767 * math.sin(2 * math.pi * freq * i / sr))
+        frames += struct.pack("<hh", v, v)
+    with open(path, "wb") as f:
+        f.write(b"RIFF")
+        f.write(struct.pack("<I", 36 + len(frames)))
+        f.write(b"WAVEfmt ")
+        f.write(struct.pack("<IHHIIHH", 16, 1, 2, sr, sr * 4, 4, 16))
+        f.write(b"data")
+        f.write(struct.pack("<I", len(frames)))
+        f.write(bytes(frames))
+    return path
+
+
+def make_voice(path, sr=48000):
+    """造一段"跑调人声"：A3(220Hz) 唱 1.0s，再唱 55 音分偏高 1.0s，带 3 次谐波与包络。"""
+    import math
+    seg = []
+    for idx, cents in enumerate((0.0, 55.0)):
+        f0 = 220.0 * 2 ** (cents / 1200.0)
+        n = int(1.0 * sr)
+        buf = []
+        for i in range(n):
+            t = i / sr
+            env = min(1.0, t / 0.03) * min(1.0, (n / sr - t) / 0.05)
+            v = (math.sin(2 * math.pi * f0 * t)
+                 + 0.45 * math.sin(4 * math.pi * f0 * t)
+                 + 0.2 * math.sin(6 * math.pi * f0 * t))
+            buf.append(0.22 * env * v)
+        seg.extend(buf)
+    frames = bytearray()
+    for s in seg:
+        iv = max(-1.0, min(1.0, s))
+        v = int(iv * 32767)
+        frames += struct.pack("<hh", v, v)
+    with open(path, "wb") as f:
+        f.write(b"RIFF")
+        f.write(struct.pack("<I", 36 + len(frames)))
+        f.write(b"WAVEfmt ")
+        f.write(struct.pack("<IHHIIHH", 16, 1, 2, sr, sr * 4, 4, 16))
+        f.write(b"data")
+        f.write(struct.pack("<I", len(frames)))
+        f.write(bytes(frames))
+    return path
+
+
+def main():
+    os.makedirs(TMP, exist_ok=True)
+    print("== caps / state ==")
+    t0 = time.time()
+    code, caps = jreq("/api/caps")
+    t_first = time.time() - t0
+    check("caps 200", code == 200 and caps.get("ok"), caps)
+    t0 = time.time()
+    jreq("/api/caps")
+    t_second = time.time() - t0
+    check(f"caps 缓存（首次 {t_first:.2f}s → 二次 {t_second:.2f}s）", t_second < 0.5)
+    src = caps.get("ffmpeg_source")
+    check("caps 报告 ffmpeg 来源", src in (None, "bundled", "pip", "path", "system"), src)
+    if caps.get("ffmpeg"):
+        check("caps 的 ffmpeg 路径真实存在", os.path.isfile(caps.get("ffmpeg_path") or ""),
+              caps.get("ffmpeg_path"))
+
+    code, st = jreq("/api/reset", "POST")
+    check("reset 200", code == 200 and st["state"]["tracks"] == [])
+
+    print("== 导入 ==")
+    wav = make_wav(os.path.join(TMP, "short.wav"), 0.6)
+    code, r = jreq("/api/tracks?name=shortclip", "POST", open(wav, "rb").read(),
+                   ctype="application/octet-stream")
+    check("导入 0.6s 音频", code == 200 and r.get("ok"), r)
+    short_id = r["track"]["id"] if r.get("ok") else None
+    check("时长正确", r.get("ok") and abs(r["track"]["duration"] - 0.6) < 0.02, r.get("track"))
+
+    code, r2 = jreq("/api/tracks?name=emptyname", "POST", b"", ctype="application/octet-stream")
+    check("空文件被拒", code == 400, r2)
+
+    code, r3 = jreq("/api/tracks?name=garbage", "POST", b"not audio at all" * 100,
+                    ctype="application/octet-stream")
+    check("垃圾数据被拒且报错清晰", code == 400 and "无法解析" in r3.get("error", ""), r3)
+
+    # 内置 ffmpeg 解码：flac / m4a 这类容器必须走"落盘再解"，从 stdin 解 m4a 会失败
+    if caps.get("ffmpeg"):
+        import subprocess
+
+        ff = caps.get("ffmpeg_path")
+        for ext, enc in (("flac", ["-c:a", "flac"]), ("m4a", ["-c:a", "aac", "-b:a", "160k"])):
+            src = os.path.join(TMP, f"dec.{ext}")
+            try:
+                subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-i", wav]
+                               + enc + ["-t", "0.6", src], check=True, capture_output=True,
+                               timeout=120)
+            except Exception as e:  # 这台机器的 ffmpeg 编不了该格式就跳过
+                print(f"  跳过 .{ext}（编码器不可用：{e}）")
+                continue
+            code, rd = jreq(f"/api/tracks?name=dec_{ext}", "POST", open(src, "rb").read(),
+                            ctype="application/octet-stream")
+            check(f"内置 ffmpeg 解码 .{ext}", code == 200 and rd.get("ok")
+                  and rd["track"]["duration"] > 0.5, rd)
+            if rd.get("ok"):
+                jreq("/api/tracks/" + rd["track"]["id"], "DELETE")
+
+    print("== 文件资料（标签 / 封面）==")
+    tg = caps.get("tags") or {}
+    check("caps 报告 tags 段（10 个字段）", len(tg.get("fields") or []) == 10, tg)
+    check("caps 报告 mutagen 状态", tg.get("mutagen") in (True, False), tg)
+    code, allst = jreq("/api/state")
+    tg_path = os.path.join(TMP, "tagme.wav")
+    make_wav(tg_path, 0.6)
+    code, lim = jreq("/api/tag/list?source=project")
+    check("tag/list 工程列表 200", code == 200 and lim.get("ok") and len(lim.get("files") or []) >= 1, lim)
+    first = (lim.get("files") or [{}])[0]
+    proj_path = first.get("path")
+    check("tag/list 带轨道名与路径", bool(first.get("trackName")) and bool(proj_path), first)
+    code, one = jreq("/api/tag?trackId=" + (first.get("trackId") or ""))
+    check("tag 单文件读取 200", code == 200 and one.get("ok") and one["info"]["ok"], one)
+    code, miss = jreq("/api/tag?path=" + urllib.parse.quote(os.path.join(TMP, "nope.wav")))
+    check("tag 读不存在的文件不崩（ok=false 或 info.ok=false）",
+          code == 200 and (miss.get("ok") is False or miss.get("info", {}).get("ok") is False), miss)
+    if tg.get("mutagen"):
+        code, wr = jreq("/api/tag", "POST", {"paths": [proj_path], "tags": {
+            "title": "API 测试标题", "artist": "apitest", "album": "单元测试",
+            "year": "2026", "genre": "Rock & Roll", "comment": "made with suno"}})
+        check("tag 写入 10 字段中的 6 个", code == 200 and wr.get("written") == 1, wr)
+        code, back = jreq("/api/tag?path=" + urllib.parse.quote(proj_path))
+        t = (back.get("info") or {}).get("tags") or {}
+        check("tag 回读一致", t.get("title") == "API 测试标题" and t.get("genre") == "Rock & Roll", t)
+        png = make_png(os.path.join(TMP, "cover.png"))
+        code, cv = jreq("/api/tag", "POST", {"paths": [proj_path], "tags": {},
+                                            "coverAction": "set",
+                                            "cover": base64.b64encode(png).decode()})
+        check("tag 写封面", code == 200 and cv.get("written") == 1, cv)
+        code, meta = jreq("/api/tag?path=" + urllib.parse.quote(proj_path))
+        cov = (meta.get("info") or {}).get("cover") or {}
+        check("封面元信息（48×48 PNG）", cov.get("width") == 48 and cov.get("height") == 48, cov)
+        code, raw = req("/api/tag/cover?path=" + urllib.parse.quote(proj_path))
+        check("封面字节可原样取回", code == 200 and raw == png, (code, len(raw or b"")))
+        code, rm = jreq("/api/tag", "POST", {"paths": [proj_path], "tags": {},
+                                            "coverAction": "remove"})
+        check("tag 删封面", code == 200 and rm.get("written") == 1, rm)
+        code, after = jreq("/api/tag?path=" + urllib.parse.quote(proj_path))
+        check("删封面后元信息为空", ((after.get("info") or {}).get("cover") or None) is None, after)
+        code, empty = jreq("/api/tag", "POST", {"paths": [], "tags": {"title": "x"}})
+        check("tag 无文件时被拒", code == 400, empty)
+        code, badb = jreq("/api/tag", "POST", {"paths": [proj_path], "tags": {},
+                                              "coverAction": "set", "cover": "不是base64"})
+        check("tag 非法封面被拒", code == 400, badb)
+        code, clr = jreq("/api/tag", "POST", {"paths": [proj_path],
+                                             "tags": {k: "" for k in (
+                                                 "title", "artist", "album", "albumartist",
+                                                 "composer", "year", "track", "disc",
+                                                 "genre", "comment")},
+                                             "coverAction": "keep"})
+        check("tag 清空字段", code == 200 and clr.get("written") == 1, clr)
+
+        # 导入时源文件资料必须跟着进来（mp3/m4a 会被转成工程 wav，标签不能丢）
+        src = os.path.join(TMP, "carry.wav")
+        make_wav(src, 0.6)
+        png2 = make_png(os.path.join(TMP, "carry.png"), 32, 32, (30, 160, 90))
+        code, _ = jreq("/api/tag", "POST", {"paths": [src], "tags": {"title": "带过来的标题",
+                                                                   "artist": "源艺术家"},
+                                            "coverAction": "set",
+                                            "cover": base64.b64encode(png2).decode()})
+        code, ri = jreq("/api/tracks?name=carry_src.wav", "POST", open(src, "rb").read(),
+                        ctype="application/octet-stream")
+        check("导入带资料的文件", code == 200 and ri.get("ok"), ri)
+        if ri.get("ok"):
+            code, lim2 = jreq("/api/tag/list?source=project")
+            item = next((f for f in (lim2.get("files") or [])
+                         if (f.get("path") or "").endswith(ri["track"]["file"])), None)
+            check("导入后标题/艺术家保留",
+                  bool(item) and item["tags"].get("title") == "带过来的标题"
+                  and item["tags"].get("artist") == "源艺术家", item and item["tags"])
+            check("导入后封面保留", bool(item and item.get("cover")), item and item.get("cover"))
+            jreq("/api/tracks/" + ri["track"]["id"], "DELETE")
+
+        # 只写 RIFF INFO 的 wav 也要读出来
+        info_wav = make_info_wav(os.path.join(TMP, "info_only.wav"),
+                                 {"INAM": "INFO 标题", "IART": "录音软件", "IGNR": "Folk"})
+        code, rr = jreq("/api/tag?path=" + urllib.parse.quote(info_wav))
+        got = (rr.get("info") or {}).get("tags") or {}
+        check("WAV 的 RIFF INFO 也能读到", code == 200 and got.get("title") == "INFO 标题"
+              and got.get("artist") == "录音软件" and got.get("genre") == "Folk", got)
+
+    print("== 极短音频分轨（中值窗口自适应）==")
+    code, r = jreq("/api/separate", "POST", {"trackId": short_id, "engine": "dsp"})
+    check("0.6s 音频分轨不崩", code == 200 and r.get("ok"), r)
+    stems = [t for t in (r.get("state", {}).get("tracks") or []) if t["kind"].startswith("stem")]
+    check("产出 4 条分轨", len(stems) == 4, len(stems))
+
+    print("== 编曲 ==")
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": 120, "key": "C", "scale": "major", "genre": "rock",
+        "bars": 4, "progression": "I-V-vi-IV",
+        "parts": {"drums": True, "bass": True, "chords": True, "arp": True}, "start": 1.0,
+    })
+    check("rock 编曲 200", code == 200 and r.get("ok"), r)
+    check("rock 不产出空琶音轨（3 条）", len(r.get("tracks", [])) == 3,
+          [t["name"] for t in r.get("tracks", [])])
+    check("起点 1.0s 生效", all(abs(t["start"] - 1.0) < 1e-6 for t in r.get("tracks", [])))
+
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": 999, "key": "C", "scale": "major", "genre": "pop", "bars": 999,
+        "progression": "I-V", "parts": {"drums": True, "bass": False, "chords": False, "arp": False},
+    })
+    check("越界 bpm/bars 被夹取不报 500", code == 200, r)
+    check("bars 夹到 64", r.get("meta", {}).get("bars") == 64, r.get("meta"))
+
+    # 非数字参数以前会 500，现在统一兜底成默认值
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": "abc", "bars": "abc", "start": "abc", "humanize": "abc",
+        "parts": {"drums": True, "bass": False, "chords": False, "arp": False},
+    })
+    check("bpm/bars/start/humanize 非数字不报 500", code == 200, r)
+    meta = r.get("meta", {})
+    check("非数字 bpm 回落 96、bars 回落 8、humanize 回落 0.35",
+          abs(float(meta.get("bpm", 0)) - 96) < 1e-6 and meta.get("bars") == 8
+          and abs(float(meta.get("humanize", 0)) - 0.35) < 1e-6, meta)
+
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": 120, "genre": "rock", "bars": 2, "progression": "I-V",
+        "parts": {"drums": False, "bass": False, "chords": False, "arp": True},
+    })
+    check("全部声部为空时返回 400 而非空轨", code == 400, r)
+
+    print("== 真实乐器 / 演奏感 ==")
+    _, caps = jreq("/api/caps")
+    insts = caps.get("instruments") or []
+    check("caps 带 instruments 列表", isinstance(insts, list), type(insts).__name__)
+    if insts:
+        ids = {i.get("id") for i in insts}
+        check("caps 乐器信息含采样数/力度层/音域",
+              all({"samples", "vel_layers", "keys"} <= set(i) for i in insts),
+              insts[0])
+        code, r = jreq("/api/arrange", "POST", {
+            "bpm": 96, "key": "C", "scale": "major", "genre": "pop", "bars": 2,
+            "progression": "I-V", "humanize": 0.6, "useInstruments": True,
+            "parts": {"drums": False, "bass": True, "chords": True, "arp": True},
+        })
+        meta = r.get("meta", {})
+        check("humanize 透传到引擎", abs(float(meta.get("humanize", -1)) - 0.6) < 1e-6, meta)
+        check("编排返回实际用到的乐器", isinstance(meta.get("instruments"), list)
+              and len(meta.get("instruments")) >= 1, meta.get("instruments"))
+        check("humanize=0.6 时和声/贝斯轨非空", len(r.get("tracks", [])) == 3,
+              [t["name"] for t in r.get("tracks", [])])
+        code, r = jreq("/api/arrange", "POST", {
+            "bpm": 96, "genre": "pop", "bars": 2, "progression": "I-V",
+            "humanize": "abc", "useInstruments": False,
+            "parts": {"drums": True, "bass": False, "chords": False, "arp": False},
+        })
+        check("humanize 非法值回落 0.35", abs(float(r.get("meta", {}).get("humanize", -1)) - 0.35) < 1e-6,
+              r.get("meta"))
+        check("关掉真乐器后 instruments 为空", r.get("meta", {}).get("instruments") == [],
+              r.get("meta", {}).get("instruments"))
+        if "drums" in ids:
+            code, r = jreq("/api/arrange", "POST", {
+                "bpm": 92, "key": "C", "scale": "major", "genre": "pop", "bars": 2,
+                "progression": "I-V", "humanize": 0.5, "useInstruments": True,
+                "parts": {"drums": True, "bass": False, "chords": False, "arp": False},
+            })
+            drums = [t for t in r.get("tracks", []) if "鼓" in t["name"]]
+            check("真套鼓编曲出 1 条鼓轨", code == 200 and len(drums) == 1,
+                  [t["name"] for t in r.get("tracks", [])])
+            check("套鼓进了返回值 instruments", "drums" in (r.get("meta", {}).get("instruments") or []),
+                  r.get("meta", {}).get("instruments"))
+            peak = float(drums[0].get("peak", 0)) if drums and "peak" in drums[0] else -1
+            check("鼓轨电平合理（有峰值信息则 0.2–0.95）", peak == -1 or 0.2 <= peak <= 0.95, peak)
+    else:
+        print("    （未装真实乐器库，跳过真乐器相关断言）")
+
+    print("== 母带人味链 ==")
+    _, caps = jreq("/api/caps")
+    fxdef = caps.get("fx") or {}
+    check("caps 母带定义含 tape/noise/drift",
+          fxdef.get("master") == ["limiter", "rev", "tape", "noise", "drift"],
+          fxdef.get("master"))
+    md = (fxdef.get("defaults") or {}).get("master") or {}
+    check("人味链默认开启", all((md.get(k) or {}).get("on") for k in ("tape", "noise", "drift")),
+          {k: (md.get(k) or {}).get("on") for k in ("tape", "noise", "drift")})
+    code, r = jreq("/api/project", "PATCH", {
+        "masterFx": {"tape": {"on": True, "drive": 1.9, "hiss": "x"},
+                     "noise": {"on": True, "level": -999},
+                     "drift": {"on": True, "amount": 5}},
+    })
+    mf = r.get("state", {}).get("master_fx") or {}
+    check("磁带参数夹取（drive ≤ 1、hiss 非法回落）",
+          mf.get("tape", {}).get("drive") == 1.0 and mf.get("tape", {}).get("hiss") == -66.0, mf.get("tape"))
+    check("噪声床电平夹到 -72", mf.get("noise", {}).get("level") == -72.0, mf.get("noise"))
+    check("漂移幅度夹到 1", mf.get("drift", {}).get("amount") == 1.0, mf.get("drift"))
+
+    print("== 改轨参数健壮性 ==")
+    code, st = jreq("/api/state")
+    tracks = st["state"]["tracks"]
+    tid = tracks[0]["id"]
+    code, r = jreq(f"/api/tracks/{tid}", "PATCH",
+                   {"gain": "abc", "pan": -99, "start": -5, "mute": "yes", "name": "  改名  "})
+    t = r.get("track", {})
+    check("非法 gain 回落到 1.0", t.get("gain") == 1.0, t.get("gain"))
+    check("pan 夹到 -1", t.get("pan") == -1.0, t.get("pan"))
+    check("start 夹到 0", t.get("start") == 0.0, t.get("start"))
+    check("mute 转 bool", t.get("mute") is True, t.get("mute"))
+    check("name 去空格", t.get("name") == "改名", t.get("name"))
+
+    code, r = jreq("/api/tracks/nope_id", "PATCH", {"gain": 1})
+    check("改不存在的轨道 404", code == 404, r)
+
+    _, st = jreq("/api/state")
+    bpm_before = st["state"]["bpm"]
+    code, r = jreq("/api/project", "PATCH", {"bpm": "abc", "name": "   "})
+    check("工程 bpm 非法时保持原值", r.get("state", {}).get("bpm") == bpm_before,
+          (r.get("state", {}).get("bpm"), bpm_before))
+    check("工程名空值回落", r.get("state", {}).get("name") == "未命名工程")
+
+    print("== 导出 ==")
+    code, r = jreq("/api/export", "POST", {"filename": "apitest_mix", "format": "wav",
+                                           "masterGain": 1.0, "tracks": []})
+    check("导出混音 200", code == 200 and r.get("ok"), r)
+    wav_path = r.get("result", {}).get("wav", "")
+    check("wav 文件落盘", os.path.isfile(wav_path), wav_path)
+    code, raw = req("/exports/" + os.path.basename(wav_path))
+    check("导出文件可通过 /exports 下载", code == 200 and len(raw) > 1000, len(raw))
+
+    code, r = jreq("/api/export_stems", "POST", {"masterGain": 1.0, "tracks": []})
+    check("导出分轨 200", code == 200 and len(r.get("files", [])) >= 1, r.get("files"))
+
+    code, r = jreq("/api/export", "POST", {"filename": "../../evil", "format": "wav"})
+    check("文件名做路径净化", code == 200 and
+          os.path.dirname(r.get("result", {}).get("wav", "")) == os.path.join(HERE, "data", "exports"),
+          r.get("result"))
+
+    print("== 采样库 / 音源切换 ==")
+    code, r = jreq("/api/samples")
+    check("samples 200", code == 200 and "samples" in r)
+    total = (r.get("samples") or {}).get("total", 0)
+    check("采样库有内容（跑过 fetch_samples.py）", total > 0, total)
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": 100, "key": "C", "scale": "major", "genre": "pop", "bars": 2,
+        "progression": "I-V", "parts": {"drums": True, "bass": True, "chords": True, "arp": True},
+        "useSamples": False})
+    check("useSamples=false 也能生成", code == 200 and r.get("ok"), r.get("error"))
+    code, r = jreq("/api/arrange", "POST", {
+        "bpm": 100, "key": "C", "scale": "major", "genre": "pop", "bars": 2,
+        "progression": "I-V", "parts": {"drums": True, "bass": True, "chords": True, "arp": True},
+        "useSamples": True})
+    check("useSamples=true 能生成", code == 200 and r.get("ok"), r.get("error"))
+    peaks = []
+    for t in r.get("tracks", []):
+        p = os.path.join(HERE, "data", "tracks", t["file"])
+        if os.path.isfile(p):
+            sys.path.insert(0, HERE)
+            from engine import audio_io as _aio
+            x, _ = _aio.read_wav_file(p)
+            peaks.append(round(float(abs(x).max()), 3))
+    check("采样版没有削波（峰值 < 0.99）", peaks and max(peaks) < 0.99, peaks)
+
+    print("== 效果器 ==")
+    code, r = jreq("/api/caps")
+    check("caps 带 fx 定义", isinstance(r.get("fx"), dict) and r["fx"].get("track") ==
+          ["eq", "comp", "sat", "dly", "rev"], r.get("fx"))
+    code, st = jreq("/api/state")
+    tid = st["state"]["tracks"][0]["id"]
+    code, r = jreq(f"/api/tracks/{tid}", "PATCH", {"fx": {"eq": {"on": True, "hp": 80}}})
+    fx = r.get("track", {}).get("fx", {})
+    check("fx 深合并且其它组保留", code == 200 and fx.get("eq", {}).get("on") is True
+          and fx.get("eq", {}).get("hp") == 80 and "comp" in fx and "rev" in fx, fx)
+    code, r = jreq(f"/api/tracks/{tid}", "PATCH",
+                   {"fx": {"comp": {"thr": -999, "ratio": 999}, "sat": {"mix": 5}}})
+    fx = r.get("track", {}).get("fx", {})
+    check("fx 参数越界被夹住", fx["comp"]["thr"] == -48.0 and fx["comp"]["ratio"] == 20.0
+          and fx["sat"]["mix"] == 1.0, fx.get("comp"))
+    code, r = jreq(f"/api/tracks/{tid}", "PATCH", {"fx": "垃圾"})
+    check("fx 传垃圾不 500", code == 200 and isinstance(r.get("track", {}).get("fx"), dict), code)
+    code, raw = req("/api/fx/ir?size=1.5&damp=0.5")
+    check("混响 IR 可下载（WAV）", code == 200 and len(raw) > 10000 and raw[:4] == b"RIFF", len(raw))
+    code, raw = req("/api/fx/ir?size=abc&damp=xyz")
+    check("IR 参数非法时回落默认值", code == 200 and raw[:4] == b"RIFF", code)
+    code, r = jreq("/api/project", "PATCH", {"masterFx": {"limiter": {"ceiling": -6},
+                                                          "rev": {"size": 1.8}}})
+    mfx = r.get("state", {}).get("master_fx", {})
+    check("母带 fx 可保存", mfx.get("limiter", {}).get("ceiling") == -6.0
+          and mfx.get("rev", {}).get("size") == 1.8, mfx)
+    code, r = jreq("/api/export", "POST", {
+        "filename": "apitest_fx", "format": "wav", "masterGain": 1.0,
+        "masterFx": {"limiter": {"on": True, "ceiling": -3}, "rev": {"size": 0.8, "return": 0.7}},
+        "tracks": []})
+    ok = code == 200 and r.get("ok") and os.path.isfile(r.get("result", {}).get("wav", ""))
+    check("带效果器导出成功", ok, r.get("error"))
+    if ok:
+        sys.path.insert(0, HERE)
+        from engine import audio_io as _aio
+        x, _ = _aio.read_wav_file(r["result"]["wav"])
+        peak = float(abs(x).max())
+        check("限幅后峰值不超过 -3dB 上限（含余量）", peak <= 10 ** (-3 / 20) + 0.02,
+              round(peak, 4))
+
+    print("== ACE-Step 外挂接口 ==")
+    code, r = jreq("/api/ace")
+    check("ace 200 且带 config", code == 200 and "config" in r, r)
+    code, r = jreq("/api/ace/config", "POST", {"base": "http://127.0.0.1:9", "inference_steps": 8})
+    check("ace 配置可保存", code == 200 and r.get("config", {}).get("base").endswith(":9"), r)
+    code, r = jreq("/api/ace/test", "POST", {"base": "http://127.0.0.1:9"})
+    check("ace 测试连接：连不上也不 500", code == 200 and r.get("reachable") is False, r)
+    code, r = jreq("/api/ace/generate", "POST", {"prompt": "test", "duration": 8})
+    check("ace 生成：服务不可达时返回 502", code == 502, code)
+    code, r = jreq("/api/ace/generate", "POST", {"prompt": ""})
+    check("ace 生成：空提示词被拒", code == 400, code)
+    code, r = jreq("/api/ace/status", "POST", {"taskId": ""})
+    check("ace 状态：缺 taskId 返回 400", code == 400, code)
+    jreq("/api/ace/config", "POST", {"base": "http://127.0.0.1:8001"})
+
+    print("== 智能修音 / 和声 ==")
+    code, r = jreq("/api/caps")
+    tc = r.get("tune") or {}
+    check("caps 带 tune 定义（keys/scales/harmony）",
+          tc.get("available") is True and len(tc.get("keys") or []) == 12
+          and len(tc.get("scales") or []) >= 4 and len(tc.get("harmony") or []) == 4,
+          {k: tc.get(k) for k in ("available", "engine")})
+
+    vw = make_voice(os.path.join(TMP, "voice.wav"))
+    code, r = jreq("/api/tracks?name=vocaltest", "POST", open(vw, "rb").read(),
+                   ctype="application/octet-stream")
+    vid = r["track"]["id"] if r.get("ok") else None
+    check("导入测试人声", code == 200 and vid is not None, r.get("error"))
+
+    code, r = jreq("/api/analyze")
+    check("analyze 缺 trackId 返回 404", code == 404, code)
+    code, r = jreq("/api/analyze?trackId=nope_id")
+    check("analyze 轨道不存在返回 404", code == 404, code)
+    code, r = jreq(f"/api/analyze?trackId={vid}")
+    an = r.get("analysis") or {}
+    check("analyze 返回曲线/音符/调性",
+          code == 200 and len(an.get("curve") or []) > 20 and len(an.get("notes") or []) >= 1
+          and 0 < an.get("voiced", 0) <= 100 and an.get("key") in
+          ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"),
+          {k: an.get(k) for k in ("voiced", "key", "scale", "notes")})
+    check("curve 是 20ms 一格且长度覆盖全曲",
+          an.get("step") == 0.02 and len(an.get("curve") or []) >= int(2.0 / 0.02) - 3,
+          (an.get("step"), len(an.get("curve") or [])))
+
+    code, r = jreq("/api/tune", "POST", {"trackId": "nope_id"})
+    check("tune 轨道不存在返回 404", code == 404, code)
+    code, r = jreq("/api/tune", "POST", {
+        "trackId": vid, "key": "A", "scale": "major",
+        "strength": 1.0, "speed": 20, "maxCents": 200})
+    ok = code == 200 and r.get("ok")
+    tuned = r.get("track") or {}
+    check("tune 生成修音轨", ok and tuned.get("kind") == "tuned", r.get("error"))
+    check("tune 修正了跑调音符", (r.get("info") or {}).get("corrected", 0) >= 1,
+          (r.get("info") or {}).get("corrected"))
+    check("修音轨时长与原轨一致", ok and abs(tuned.get("duration", 0) - 2.0) < 0.05, tuned.get("duration"))
+    tin = (r.get("info") or {}).get("avg_cents", 0)
+
+    # 用引擎自己的 YIN 复核"跑调那一段"是否被拉回 A3（220Hz）
+    sys.path.insert(0, HERE)
+    import numpy as np
+    from engine import audio_io as _aio
+    from engine import tune as _tune
+    yx, ysr = _aio.read_wav_file(os.path.join(HERE, "data", "tracks", tuned["file"]))
+    mono = yx.mean(axis=1) if yx.ndim > 1 else yx
+    seg2 = mono[int(1.25 * ysr):int(1.75 * ysr)]
+    f2, _ap2 = _tune.detect_f0(seg2, ysr)
+    voiced2 = f2[f2 > 0]
+    cents2 = 1200 * float(np.log2(np.median(voiced2) / 220.0)) if voiced2.size else 999
+    check(f"修音后偏高段回到 A3（{cents2:+.1f} 音分）", abs(cents2) < 20, round(cents2, 1))
+    # 长音内部的慢漂移应被拉平：同一音符前后两半应该贴在一起
+    f1, _ap1 = _tune.detect_f0(mono[int(0.25 * ysr):int(0.75 * ysr)], ysr)
+    v1 = f1[f1 > 0]
+    spread = abs(1200 * float(np.log2(np.median(v1) / np.median(voiced2)))) if v1.size and voiced2.size else 999
+    check(f"长音内部漂移被拉平（前后差 {spread:.1f} 音分）", spread < 20, round(spread, 1))
+    check(f"tune 报告平均修正 {tin:.1f} 音分（>10 说明确实动过）", tin > 10, tin)
+
+    code, r = jreq("/api/tune", "POST", {
+        "trackId": vid, "key": "A", "strength": "abc", "speed": -5, "maxCents": 9999})
+    check("tune 参数非法/越界被夹取不 500", code == 200 and r.get("ok"), r.get("error"))
+
+    code, r = jreq("/api/harmony", "POST", {"trackId": vid, "voices": []})
+    check("harmony 空声部返回 400", code == 400, code)
+    code, r = jreq("/api/harmony", "POST", {
+        "trackId": vid, "key": "A", "scale": "major",
+        "voices": [{"id": "up3", "gain": 0.6, "pan": -0.45},
+                   {"id": "up5", "gain": 0.5, "pan": 0.7},
+                   {"id": "bogus_voice", "gain": 1}],
+        "detuneCents": 7, "delayMs": 14})
+    ok = code == 200 and r.get("ok")
+    hs = r.get("tracks") or []
+    check("harmony 生成 2 条和声轨（未知声部被忽略）",
+          ok and len(hs) == 2, [t.get("kind") for t in hs])
+    check("和声轨 kind/gain/pan 落库",
+          ok and hs[0]["kind"] == "harmony:up3" and abs(hs[0]["gain"] - 0.6) < 1e-6
+          and abs(hs[1]["pan"] - 0.7) < 1e-6, [(t.get("kind"), t.get("gain"), t.get("pan")) for t in hs])
+    if ok:
+        hx, hsr = _aio.read_wav_file(os.path.join(HERE, "data", "tracks", hs[0]["file"]))
+        hm = hx.mean(axis=1) if hx.ndim > 1 else hx
+        seg3 = hm[int(0.3 * hsr):int(0.8 * hsr)]
+        f3, _ap3 = _tune.detect_f0(seg3, hsr)
+        v3 = f3[f3 > 0]
+        cents3 = 1200 * float(np.log2(np.median(v3) / 220.0)) if v3.size else 0
+        # A 大调里 A 上方三度是 C#（4 个半音），即 +400 音分
+        check(f"三度上和声落在 +400 音分附近（实测 {cents3:+.0f}）",
+              abs(cents3 - 400) < 40, round(cents3, 1))
+
+    print("== 越权 / 目录穿越 ==")
+    code, raw = req("/exports/..%2fproject.json")
+    check("exports 目录穿越被挡", code == 404 or code == 403, code)
+    code, raw = req("/audio?f=../project.json")
+    check("audio 目录穿越被挡", code == 404 or code == 403, code)
+    code, raw = req("/js/../../server.py")
+    check("静态目录穿越被挡", code in (403, 404), code)
+    code, r = jreq("/api/open", "POST", {"path": "C:\\Windows"})
+    check("打开工程外目录被拒", code == 403, r)
+
+    print("== 删除 / 重置 ==")
+    code, st = jreq("/api/state")
+    before = len(st["state"]["tracks"])
+    victim = st["state"]["tracks"][0]
+    code, r = jreq(f"/api/tracks/{victim['id']}", "DELETE")
+    check("删除轨道", code == 200 and len(r["state"]["tracks"]) == before - 1)
+    check("音频文件同时删除",
+          not os.path.isfile(os.path.join(HERE, "data", "tracks", victim["file"])))
+    code, r = jreq("/api/reset", "POST")
+    check("重置清空", r["state"]["tracks"] == [])
+    left = [f for f in os.listdir(os.path.join(HERE, "data", "tracks")) if f.endswith(".wav")]
+    check("重置删除全部音频", not left, left)
+
+    print(f"\n结果：{ok_n} 通过 / {fail_n} 失败")
+    return 1 if fail_n else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
