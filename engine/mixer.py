@@ -7,6 +7,7 @@ import subprocess
 import numpy as np
 
 from . import fx as fxmod
+from . import release
 from .audio_io import PROJECT_SR, read_wav_file, write_wav
 
 
@@ -172,13 +173,17 @@ def _write_mp3_lameenc(wav_path: str, mp3_path: str, bitrate: str = "320k") -> b
 
 
 def export_mix(tracks: list[dict], out_dir: str, filename: str, fmt: str = "wav",
-               master_gain: float = 1.0, master_fx: dict | None = None) -> dict:
+               master_gain: float = 1.0, master_fx: dict | None = None,
+               end: dict | None = None) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     mix = build_mix(tracks, master_gain=master_gain, master_fx=master_fx)
+    # 结尾处理：淡入 / 淡出 / 补静音（平台最常拒的就是“结尾一刀切”）
+    mix, end_info = release.make_end(mix, PROJECT_SR, end)
     safe = "".join(c for c in filename if c not in r'\/:*?"<>|').strip() or "mixdown"
     wav_path = os.path.join(out_dir, f"{safe}.wav")
     write_wav(wav_path, mix, PROJECT_SR, 24)
-    result = {"wav": wav_path, "mp3": None, "duration": round(mix.shape[0] / PROJECT_SR, 3)}
+    result = {"wav": wav_path, "mp3": None, "duration": round(mix.shape[0] / PROJECT_SR, 3),
+              "end": end_info}
     if fmt == "mp3":
         mp3_path = os.path.join(out_dir, f"{safe}.mp3")
         if export_mp3(wav_path, mp3_path):

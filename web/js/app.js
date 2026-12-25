@@ -558,12 +558,49 @@ async function runAce() {
 }
 
 /* ------------------------------------------------------------------ 导出 */
+let endCurve = 'cos';
+let fixFmt = 'wav';
+
+const END_LS = 'stemlab.end';
+
+function endPayload() {
+  return {
+    on: $('#endOn').checked,
+    auto: $('#endAuto').checked,
+    fadeOut: parseFloat($('#endFade').value || '3'),
+    fadeIn: parseFloat($('#endIn').value || '0'),
+    tail: parseFloat($('#endTail').value || '0.3'),
+    curve: endCurve,
+  };
+}
+
+function saveEndPrefs() {
+  try { localStorage.setItem(END_LS, JSON.stringify(endPayload())); } catch (e) { /* 隐私模式忽略 */ }
+}
+
+function loadEndPrefs() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(END_LS) || 'null'); } catch (e) { p = null; }
+  if (!p) return;
+  if (typeof p.on === 'boolean') $('#endOn').checked = p.on;
+  if (typeof p.auto === 'boolean') $('#endAuto').checked = p.auto;
+  if (isFinite(p.fadeOut)) $('#endFade').value = p.fadeOut;
+  if (isFinite(p.fadeIn)) $('#endIn').value = p.fadeIn;
+  if (isFinite(p.tail)) $('#endTail').value = p.tail;
+  if (p.curve === 'linear' || p.curve === 'cos') {
+    endCurve = p.curve;
+    $$('#endCurve button').forEach((b) => b.classList.toggle('on', b.dataset.v === endCurve));
+  }
+  $('#endFade').disabled = $('#endAuto').checked;
+}
+
 function exportPayload() {
   return {
     filename: ($('#expName').value || 'mixdown').trim(),
     format: expFmt,
     masterGain: parseFloat($('#masterVol').value || '1'),
     masterFx: S.master_fx,
+    end: endPayload(),
     tracks: S.tracks.map((t) => ({
       id: t.id, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, start: t.start, fx: t.fx,
     })),
@@ -579,12 +616,32 @@ async function runExport() {
     busy(false);
     const box = $('#expResult');
     box.classList.add('show');
+    const endInfo = (r.result && r.result.end) || {};
+    const endTxt = endInfo.applied
+      ? `淡出 ${endInfo.fade_out} s · 淡入 ${endInfo.fade_in} s · 尾部静音 ${endInfo.tail} s · ${endInfo.curve === 'linear' ? '直线' : 'S 曲线'}`
+      : '结尾未处理';
     box.innerHTML = `
       <div class="result-item"><span>WAV 24bit</span><a href="${r.url}" download>下载</a></div>
       ${r.mp3_url ? `<div class="result-item"><span>MP3 320k</span><a href="${r.mp3_url}" download>下载</a></div>` : ''}
       ${r.result && r.result.mp3_error ? `<div class="result-item"><span>MP3</span><em>${esc(r.result.mp3_error)}</em></div>` : ''}
+      <div class="result-item"><span>结尾</span><em>${esc(endTxt)}</em></div>
       <div class="result-item"><span>保存位置</span><code>${esc(r.dir)}</code></div>
+      <div class="tryout">
+        <audio id="expAudio" controls preload="none" src="${r.url}"></audio>
+        <button class="btn small" id="btnTail">试听最后 8 秒</button>
+      </div>
       <button class="btn small" id="btnOpenDir">打开导出文件夹</button>`;
+    const tailBtn = $('#btnTail');
+    const au = $('#expAudio');
+    if (tailBtn && au) {
+      tailBtn.addEventListener('click', () => {
+        const dur = r.result ? r.result.duration : au.duration;
+        try {
+          au.currentTime = Math.max(0, (dur || au.duration || 0) - 8);
+          au.play().catch(() => toast('浏览器拦了自动播放，点一下播放键', 'err'));
+        } catch (e) { toast('这条浏览器播不了，直接打开文件听', 'err'); }
+      });
+    }
     $('#btnOpenDir').addEventListener('click', () => api.openFolder(r.dir).catch((e) => toast(e.message, 'err')));
     toast(`导出完成 · ${fmt(r.result.duration).slice(0, 5)}`, 'ok');
     if (r.result && r.result.mp3_error) toast(r.result.mp3_error, 'err');
@@ -611,6 +668,88 @@ async function runExportStems() {
   } catch (e) {
     busy(false);
     toast(`导出失败：${e.message}`, 'err');
+  }
+}
+
+/* ------------------------------------------------------------------ 发行前检查 */
+function dbCell(v) {
+  return v === null || v === undefined || !isFinite(v) ? '—' : `${v} dB`;
+}
+
+async function runReleaseCheck() {
+  if (!S.tracks.length) { toast('还没有音轨'); return; }
+  const box = $('#relReport');
+  box.classList.add('show');
+  box.innerHTML = '<p class="note">正在渲染并分析整首混音（长的歌要几秒）…</p>';
+  try {
+    await flushPatches();
+    const r = await api.releaseCheck(exportPayload());
+    const d = r.report;
+    const endOk = !d.end.abrupt;
+    const rows = [
+      ['时长', `${Math.floor(d.duration / 60)}:${String(Math.round(d.duration % 60)).padStart(2, '0')}`],
+      ['结尾', endOk ? '正常收尾' : `截断（最后 20ms ${d.end.rms_db} dBFS）`],
+      ['峰值', dbCell(d.peak_db)],
+      ['真峰值', dbCell(d.true_peak_db)],
+      ['响度', d.lufs === null ? '全程静音' : `${d.lufs} LUFS`],
+      ['削顶样本', d.clip],
+      ['头部静音', `${d.head_silence} s`],
+      ['尾部静音', `${d.tail_silence} s`],
+    ];
+    box.innerHTML = `
+      <div class="rep-hd">${endOk ? '✓ 结尾可以直接发' : '✗ 结尾会被平台拒收'}
+        <span class="rep-sub">${d.duration}s · ${d.tracks} 轨</span></div>
+      <div class="rep-grid">${rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
+      ${d.fade_suggest > 0 ? `<div class="rep-fix">建议淡出 <b>${d.fade_suggest} s</b>
+        <button class="btn small" id="btnUseFade">按建议设置</button></div>` : ''}
+      ${d.issues.length ? `<ul class="rep-issues">${d.issues.map((i) => `<li class="${i.level}">${esc(i.text)}</li>`).join('')}</ul>` : '<p class="note">没有发现其他问题。</p>'}`;
+    const use = $('#btnUseFade');
+    if (use) {
+      use.addEventListener('click', () => {
+        $('#endAuto').checked = false;
+        $('#endFade').disabled = false;
+        $('#endFade').value = d.fade_suggest;
+        $('#endOn').checked = true;
+        saveEndPrefs();
+        toast(`已设为淡出 ${d.fade_suggest} s，直接点“导出混音”`, 'ok');
+      });
+    }
+  } catch (e) {
+    box.innerHTML = `<p class="note">检查失败：${esc(e.message)}</p>`;
+  }
+}
+
+/* ------------------------------------------------------------------ 修已导出的成品 */
+async function runFadeFile() {
+  const p = ($('#fixPath').value || '').trim().replace(/^"|"$/g, '');
+  const box = $('#fixReport');
+  if (!p) { toast('把成品文件路径贴进来', 'err'); return; }
+  box.classList.add('show');
+  box.innerHTML = '<p class="note">正在读取并处理…</p>';
+  try {
+    const r = await api.fadeFile({
+      path: p, format: fixFmt, end: endPayload(),
+    });
+    const b = r.before, a = r.after;
+    box.innerHTML = `
+      <div class="rep-hd">${b.end.abrupt ? '✓ 已修好截断' : '✓ 已加淡出'}
+        <span class="rep-sub">${a.duration}s</span></div>
+      <div class="rep-grid">
+        <div><span>原结尾</span><b>${b.end.rms_db} dBFS${b.end.abrupt ? '（截断）' : '（自检通过）'}</b></div>
+        <div><span>新结尾</span><b>${a.end.rms_db} dBFS</b></div>
+        <div><span>淡出</span><b>${r.end.fade_out} s</b></div>
+        <div><span>尾部静音</span><b>${r.end.tail} s</b></div>
+      </div>
+      <p class="note">上传这个新文件再试一次；平台要是还判截断，把上面的「淡出」改成 3–4 秒再跑一遍（有些平台对尾巴要求比听感更严）。</p>
+      <div class="result show">
+        <div class="result-item"><span>WAV 24bit</span><a href="${r.url}" download>下载</a></div>
+        ${r.mp3_url ? `<div class="result-item"><span>MP3 320k</span><a href="${r.mp3_url}" download>下载</a></div>` : ''}
+        <div class="result-item"><span>保存位置</span><code>${esc(r.dir)}</code></div>
+        <div class="tryout"><audio controls preload="none" src="${r.url}"></audio></div>
+      </div>`;
+    toast('处理完成，直接上传新文件即可', 'ok');
+  } catch (e) {
+    box.innerHTML = `<p class="note">处理失败：${esc(e.message)}</p>`;
   }
 }
 
@@ -1865,6 +2004,29 @@ function bindUI() {
   });
   $('#expRun').addEventListener('click', runExport);
   $('#expStems').addEventListener('click', runExportStems);
+  $('#relCheck').addEventListener('click', runReleaseCheck);
+  $('#fixRun').addEventListener('click', runFadeFile);
+  $('#fixFmt').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    fixFmt = b.dataset.v;
+    $$('#fixFmt button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $('#endCurve').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    endCurve = b.dataset.v;
+    $$('#endCurve button').forEach((x) => x.classList.toggle('on', x === b));
+    saveEndPrefs();
+  });
+  $('#endAuto').addEventListener('change', () => {
+    $('#endFade').disabled = $('#endAuto').checked;
+    saveEndPrefs();
+  });
+  ['#endOn', '#endFade', '#endIn', '#endTail'].forEach((sel) => {
+    $(sel).addEventListener('change', saveEndPrefs);
+  });
+  loadEndPrefs();
 
   $('#arrAlign').addEventListener('change', (e) => {
     $('#arrStart').disabled = e.target.value === 'end';

@@ -23,6 +23,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer, project, samples, tags, tune as tunemod  # noqa: E402
+from engine import release as release_mod  # noqa: E402
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -272,6 +273,10 @@ class Api(BaseHTTPRequestHandler):
                 self._export(self._payload())
             elif p == "/api/export_stems":
                 self._export_stems(self._payload())
+            elif p == "/api/release_check":
+                self._release_check(self._payload())
+            elif p == "/api/fade_file":
+                self._fade_file(self._payload())
             elif p == "/api/open":
                 self._open_folder(self._payload())
             elif p == "/api/reset":
@@ -664,10 +669,78 @@ class Api(BaseHTTPRequestHandler):
             master = 1.0
         master = max(0.0, min(2.0, master))
         res = mixer.export_mix(tracks, project.EXPORT_DIR, name, fmt, master,
-                               payload.get("masterFx"))
+                               payload.get("masterFx"), payload.get("end"))
         self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
+
+    def _release_check(self, payload: dict):
+        """发行前检查：渲染一遍当前混音，给出结尾截断 / 峰值 / 响度等指标与淡出建议。"""
+        tracks = self._collect(payload)
+        if not tracks:
+            self._err("还没有音轨，无法检查")
+            return
+        try:
+            master = float(payload.get("masterGain", 1.0))
+        except (TypeError, ValueError):
+            master = 1.0
+        if master != master:
+            master = 1.0
+        master = max(0.0, min(2.0, master))
+        t0 = time.time()
+        mix = mixer.build_mix(tracks, master_gain=master, master_fx=payload.get("masterFx"))
+        info = release_mod.analyze(mix, audio_io.PROJECT_SR)
+        info["elapsed"] = round(time.time() - t0, 1)
+        info["tracks"] = len(tracks)
+        self._json({"ok": True, "report": info})
+
+    def _fade_file(self, payload: dict):
+        """给“已经导出 / 已经从别处拿到”的成品文件补淡出，直接生成可上传的新文件。
+
+        平台拒收时最省事的补救：不用回工程重导，贴路径就行。
+        """
+        path = (payload.get("path") or "").strip('" ')
+        if not path:
+            self._err("请填要处理的音频文件路径")
+            return
+        path = os.path.abspath(path)
+        if not os.path.isfile(path):
+            self._err(f"文件不存在：{path}", 404)
+            return
+        ext = os.path.splitext(path)[1].lower()
+        with open(path, "rb") as f:
+            data = f.read()
+        try:
+            x, sr = audio_io.read_wav_bytes(data)
+        except Exception:
+            try:
+                x, sr = audio_io.decode_with_ffmpeg_bytes(data, ext=ext.lstrip("."))
+            except Exception as e:
+                self._err(f"读不了这个文件（WAV 解析和 ffmpeg 解码都失败）：{e}", 400)
+                return
+        if sr != audio_io.PROJECT_SR:
+            x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
+            sr = audio_io.PROJECT_SR
+        before = release_mod.analyze(x, sr)
+        out, end_info = release_mod.make_end(x, sr, payload.get("end") or {
+            "on": True, "auto": True, "tail": 0.3})
+        after = release_mod.analyze(out, sr)
+        base = os.path.splitext(os.path.basename(path))[0]
+        safe = "".join(c for c in f"{base}_已淡出" if c not in r'\/:*?"<>|').strip() or "faded"
+        out_dir = project.EXPORT_DIR
+        os.makedirs(out_dir, exist_ok=True)
+        wav_path = os.path.join(out_dir, f"{safe}.wav")
+        audio_io.write_wav(wav_path, out, sr, 24)
+        mp3_name = None
+        if str(payload.get("format")) == "mp3":
+            mp3_path = os.path.join(out_dir, f"{safe}.mp3")
+            if mixer.export_mp3(wav_path, mp3_path):
+                mp3_name = os.path.basename(mp3_path)
+        self._json({"ok": True, "dir": out_dir, "file": wav_path, "mp3": mp3_name,
+                    "url": "/exports/" + os.path.basename(wav_path),
+                    "mp3_url": ("/exports/" + mp3_name) if mp3_name else None,
+                    "end": end_info, "before": before, "after": after,
+                    "source": path})
 
     def _export_stems(self, payload: dict):
         tracks = self._collect(payload)

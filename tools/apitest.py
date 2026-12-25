@@ -20,6 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import numpy as np
+
 BASE = None            # 在 main 之前确定（隔离实例 or 命令行给的地址）
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(HERE, "data", "_apitest")
@@ -461,6 +463,59 @@ def main():
           os.path.dirname(r.get("result", {}).get("wav", "")) == os.path.join(DATA_DIR, "exports"),
           r.get("result"))
 
+    print("== 结尾淡出 / 发行前检查 ==")
+    sys.path.insert(0, HERE)
+    from engine import release as _rel
+
+    # 引擎层：切在全响处的 20 s 正弦必须被判截断，加淡出后不能
+    _sr = 48000
+    _t = _sr * 8
+    _x = (0.5 * np.sin(2 * np.pi * 220 * np.arange(_t) / _sr)).astype("float32")
+    _st = np.stack([_x, _x], 1)
+    check("引擎：全响截断被判截断", _rel.analyze(_st, _sr)["end"]["abrupt"] is True)
+    _y, _info = _rel.make_end(_st, _sr, {"on": True, "auto": True, "tail": 0.3})
+    check("引擎：auto 算出淡出时长", _info["applied"] and 1.0 <= _info["fade_out"] <= 6.0, _info)
+    _a2 = _rel.analyze(_y, _sr)
+    check("引擎：处理后再判不截断", _a2["end"]["abrupt"] is False, _a2["end"])
+    check("引擎：尾部静音确实补上了", _a2["tail_silence"] >= 0.25, _a2["tail_silence"])
+    check("引擎：淡出后末尾振幅接近 0", float(np.max(np.abs(_y[-_sr // 100:]))) < 0.01)
+    check("引擎：时长 = 原长 + 淡出/静音", abs(_a2["duration"] - (8.0 + _info["tail"])) < 0.2,
+          (_a2["duration"], _info))
+
+    code, r = jreq("/api/export", "POST", {"filename": "apitest_fade", "format": "wav",
+                                           "masterGain": 1.0, "tracks": [],
+                                           "end": {"on": True, "auto": False, "fadeOut": 2,
+                                                   "tail": 0.5, "curve": "cos"}})
+    check("导出带结尾处理 200", code == 200 and r.get("ok"), r)
+    _e = (r.get("result") or {}).get("end") or {}
+    check("导出回传实际淡出参数", _e.get("applied") and _e.get("fade_out") == 2.0 and
+          _e.get("tail") == 0.5, _e)
+
+    code, r = jreq("/api/release_check", "POST", {"masterGain": 1.0, "tracks": []})
+    _rep = r.get("report") or {}
+    check("发行检查 200", code == 200 and r.get("ok"), r.get("error"))
+    check("检查报告字段齐全", all(k in _rep for k in
+          ("duration", "peak_db", "true_peak_db", "lufs", "clip", "end", "fade_suggest", "issues")),
+          list(_rep.keys()))
+
+    # 直接给成品文件补淡出（走 /api/fade_file）
+    code, r = jreq("/api/export", "POST", {"filename": "apitest_src", "format": "wav",
+                                           "masterGain": 1.0, "tracks": [], "end": {"on": False}})
+    _src = (r.get("result") or {}).get("wav", "")
+    code, r = jreq("/api/fade_file", "POST", {"path": _src, "format": "wav",
+                                              "end": {"on": True, "auto": False, "fadeOut": 3,
+                                                      "tail": 0.4}})
+    check("成品补淡出 200", code == 200 and r.get("ok"), r.get("error"))
+    _out = r.get("file", "")
+    check("补淡出文件落盘", os.path.isfile(_out), _out)
+    check("补淡出改写到了结尾", ((r.get("after") or {}).get("tail_silence") or 0) >= 0.3,
+          (r.get("after") or {}).get("tail_silence"))
+    check("补淡出保留了原时长量级",
+          abs(((r.get("after") or {}).get("duration") or 0) -
+              ((r.get("before") or {}).get("duration") or 0)) < 5.0)
+    code, r = jreq("/api/fade_file", "POST", {"path": r"D:\__no_such_file__.wav"})
+    check("不存在的文件给 404", code == 404, (code, r))
+
     print("== 采样库 / 音源切换 ==")
     code, r = jreq("/api/samples")
     check("samples 200", code == 200 and "samples" in r)
@@ -585,7 +640,6 @@ def main():
 
     # 用引擎自己的 YIN 复核"跑调那一段"是否被拉回 A3（220Hz）
     sys.path.insert(0, HERE)
-    import numpy as np
     from engine import audio_io as _aio
     from engine import tune as _tune
     yx, ysr = _aio.read_wav_file(os.path.join(DATA_DIR, "tracks", tuned["file"]))

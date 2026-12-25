@@ -294,8 +294,51 @@
           <button data-v="mp3">MP3 320k</button>
         </div>
       </div>
+
+      <div class="end-box">
+        <div class="end-hd">
+          <b>结尾处理</b>
+          <label class="chk"><input type="checkbox" id="endOn" checked> 导出时自动收尾</label>
+        </div>
+        <p class="panel-desc">抖音 / 网易云 / QQ 音乐最常拒收的就是「结尾有明显截断感」。这里按结尾实际音量自动算淡出长度，再补一点尾部静音。</p>
+        <div class="end-grid">
+          <label class="mini"><span>淡出 (秒)</span>
+            <div class="mini-row">
+              <input id="endFade" type="number" min="0" max="20" step="0.5" value="3">
+              <label class="chk"><input type="checkbox" id="endAuto" checked> 自动</label>
+            </div>
+          </label>
+          <label class="mini"><span>淡入 (秒)</span><input id="endIn" type="number" min="0" max="10" step="0.1" value="0"></label>
+          <label class="mini"><span>尾部静音</span><input id="endTail" type="number" min="0" max="3" step="0.1" value="0.3"></label>
+          <div class="mini"><span>曲线</span>
+            <div class="seg tiny" id="endCurve">
+              <button data-v="cos" class="on">S 曲线</button>
+              <button data-v="linear">直线</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <button class="btn primary wide" id="expRun">导出混音</button>
       <button class="btn wide" id="expStems">导出分轨（每轨一个文件）</button>
+      <button class="btn wide" id="relCheck">发行前检查 · 结尾 / 峰值 / 响度</button>
+      <div class="report" id="relReport"></div>
+
+      <div class="fix-box">
+        <div class="end-hd"><b>修已导出的成品</b><span class="mini-hint">平台已经拒了？不用回工程重导</span></div>
+        <input id="fixPath" class="tag-dir" placeholder="成品文件路径，如 D:\Download\备份\别把晚安说成再见\别把晚安说成再见.wav" spellcheck="false">
+        <div class="end-grid" style="margin-top:8px">
+          <label class="mini"><span>输出</span>
+            <div class="seg tiny" id="fixFmt">
+              <button data-v="wav" class="on">WAV</button>
+              <button data-v="mp3">WAV+MP3</button>
+            </div>
+          </label>
+          <div class="mini"><span>&nbsp;</span><button class="btn small" id="fixRun">按上面设置补淡出</button></div>
+        </div>
+        <div class="report" id="fixReport"></div>
+      </div>
+
       <div class="result" id="expResult"></div>
       <p class="note">输出目录：<code id="expDir">D:\StemLab\data\exports</code></p>
       <p class="note" id="ffLine">解码器：检测中…</p>

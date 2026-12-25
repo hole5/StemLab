@@ -913,3 +913,55 @@ input[type="range"]#zoom::-webkit-slider-thumb {
   .sponsor-btn, .sponsor-btn::before, .sponsor-btn::after, .sponsor-btn svg { animation: none; }
   .sponsor-btn::before, .sponsor-btn::after { opacity: 0; }
 }
+
+/* ---------- 导出：结尾处理 + 发行前检查 ---------- */
+.end-box {
+  margin: 16px 0 14px;
+  padding: 13px 13px 11px;
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.10), rgba(16, 16, 24, 0.0) 70%);
+  border: 1px solid rgba(129, 140, 248, 0.22);
+  border-radius: 12px;
+}
+.end-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.end-hd b { font-size: 12.5px; letter-spacing: 0.3px; color: #c7c9ff; }
+.end-box .panel-desc { margin: 0 0 10px; }
+.end-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 10px; }
+.mini { display: flex; flex-direction: column; gap: 5px; }
+.mini > span { font-size: 11px; color: var(--muted-2); }
+.mini input[type="number"] {
+  width: 100%; box-sizing: border-box;
+  background: #101018; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); font-size: 12.5px; padding: 6px 8px; font-family: inherit;
+}
+.mini input[type="number"]:disabled { opacity: 0.45; }
+.mini-row { display: flex; align-items: center; gap: 8px; }
+.mini-row .chk { white-space: nowrap; font-size: 11px; }
+.seg.tiny button { font-size: 11px; padding: 4px 7px; }
+.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.chk input { accent-color: #818cf8; }
+
+.report { display: none; margin-top: 14px; padding: 12px 13px; border-radius: 12px;
+  background: rgba(15, 15, 22, 0.85); border: 1px solid var(--line); }
+.report.show { display: block; }
+.rep-hd { font-size: 13px; font-weight: 650; color: #8ef0c2; display: flex; align-items: baseline; justify-content: space-between; }
+.rep-hd .rep-sub { font-size: 11px; font-weight: 400; color: var(--muted-2); }
+.rep-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 10px 0 6px; }
+.rep-grid div { display: flex; align-items: baseline; justify-content: space-between; font-size: 11.5px;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.06); padding-bottom: 4px; }
+.rep-grid span { color: var(--muted-2); }
+.rep-grid b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.rep-fix { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; font-size: 12px; color: #c7c9ff; }
+.rep-issues { margin: 8px 0 0; padding-left: 17px; display: flex; flex-direction: column; gap: 5px; }
+.rep-issues li { font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.rep-issues li.err { color: #ff8a8a; }
+.rep-issues li.warn { color: #ffcf7a; }
+.tryout { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.tryout audio { width: 100%; height: 34px; filter: saturate(0.85); }
+
+/* 修已导出成品 */
+.fix-box { margin-top: 16px; padding: 12px 13px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.015); border: 1px dashed rgba(255, 255, 255, 0.12); }
+.fix-box .end-hd { margin-bottom: 8px; }
+.fix-box .mini-hint { font-size: 10.5px; color: var(--muted-2); }
+.fix-box .tag-dir { width: 100%; box-sizing: border-box; }
+.fix-box .report { background: transparent; border: none; padding: 0; }
