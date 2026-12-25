@@ -24,9 +24,11 @@ DEFAULT_TRACK_FX = {
 DEFAULT_MASTER_FX = {
     "limiter": {"on": True, "ceiling": -1.0, "release": 120.0},
     "rev": {"size": 2.2, "damp": 0.45, "return": 0.9},
-    "tape": {"on": True, "drive": 0.25, "wow": 0.15, "flutter": 0.12, "hiss": -66.0, "mix": 1.0},
-    "noise": {"on": True, "level": -60.0},
-    "drift": {"on": True, "amount": 0.25},
+    # 人味链默认关：新建工程先给你"文件原声"，要染色自己开。
+    # 以前默认开，导致刚导入的歌听起来就和播放器不一样（磁带饱和 + 底噪 + 抖晃）。
+    "tape": {"on": False, "drive": 0.25, "wow": 0.15, "flutter": 0.12, "hiss": -66.0, "mix": 1.0},
+    "noise": {"on": False, "level": -60.0},
+    "drift": {"on": False, "amount": 0.25},
 }
 
 

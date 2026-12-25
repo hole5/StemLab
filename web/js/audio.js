@@ -9,6 +9,12 @@ const EQ_HIGH_HZ = 6000;
 
 const dbToGain = (db) => Math.pow(10, (db || 0) / 20);
 
+/** 这一轨有没有任何一项效果器开着；都没有就走完全直通 */
+function fxAnyOn(fx) {
+  if (!fx) return false;
+  return !!(fx.eq?.on || fx.comp?.on || fx.sat?.on || fx.dly?.on || fx.rev?.on);
+}
+
 /** 与 engine/fx.py 的 saturate() 同一套曲线：tanh 归一 + 干湿混合 */
 function satCurve(drive, mix) {
   const n = 4096;
@@ -109,11 +115,14 @@ export class AudioEngine {
     this.noiseGain = this.ctx.createGain();
     this.noiseGain.gain.value = 0;
     this.noiseSrc.connect(this.noiseGain);
-    this.master
-      .connect(this.tapeShaper).connect(this.tapeDelay)
+    // 母带链内部串好，但 master 接哪儿由 setMasterFx 决定：
+    // 全关 → 直进扬声器；只开限幅 → 只经限幅器；开了磁带/噪声/漂移 → 才走整形与 8ms 延迟
+    this.tapeShaper.connect(this.tapeDelay)
       .connect(this.driftGain).connect(this.limiter);
     this.noiseGain.connect(this.driftGain);
     this.limiter.connect(this.ctx.destination);
+    this.master.connect(this.ctx.destination);
+    this.masterRoute = 'direct';
     [this.wowOsc, this.flOsc, this.driftLfo, this.noiseSrc].forEach((n) => { try { n.start(); } catch {} });
     // 混响总线：所有轨共用一条，IR 由服务端生成（和导出用同一份）
     this.reverb = this.ctx.createConvolver();
@@ -140,6 +149,16 @@ export class AudioEngine {
     if (!this.ctx) return;
     const lim = mf?.limiter || {};
     const now = this.ctx.currentTime;
+    // 三档路由：全关=直通；只开限幅=只经限幅器；开了人味链=才进整形/延迟/漂移
+    const shaping = !!(mf?.tape?.on || mf?.noise?.on || mf?.drift?.on);
+    const route = shaping ? 'fx' : (lim.on ? 'limiter' : 'direct');
+    if (route !== this.masterRoute) {
+      try { this.master.disconnect(); } catch { /* 未连接 */ }
+      if (route === 'fx') this.master.connect(this.tapeShaper);
+      else if (route === 'limiter') this.master.connect(this.limiter);
+      else this.master.connect(this.ctx.destination);
+      this.masterRoute = route;
+    }
     if (lim.on) {
       this.limiter.threshold.setTargetAtTime(Math.max(-60, lim.ceiling ?? -1), now, 0.02);
       this.limiter.ratio.setTargetAtTime(20, now, 0.02);
@@ -168,7 +187,18 @@ export class AudioEngine {
 
     const dr = mf?.drift || {};
     const amt = dr.on ? Math.max(0, Math.min(1, dr.amount ?? 0.25)) : 0;
-    this.driftDepth.gain.setTargetAtTime(0.010 + 0.030 * amt, now, 0.05);
+    // 关掉时必须是 0：以前固定加 0.01，等于永远有 ±1% 的慢速音量摆动
+    this.driftDepth.gain.setTargetAtTime(dr.on ? 0.010 + 0.030 * amt : 0, now, 0.05);
+  }
+
+  /** 切换单轨的"直通 / 过效果器链"两条路径：两条只能有一条接声像，否则会叠成双份 */
+  routeTrack(n, on) {
+    if (!n || n.fxOn === on) return;
+    try { n.m.disconnect(); } catch { /* 未连接 */ }
+    try { n.dsum.disconnect(n.p); } catch { /* 未连接 */ }
+    if (on) { n.m.connect(n.hp); n.dsum.connect(n.p); }
+    else { n.m.connect(n.p); }
+    n.fxOn = on;
   }
 
   /** 单轨效果器参数落盘后的实时应用（不需要重建节点） */
@@ -210,6 +240,9 @@ export class AudioEngine {
 
     const r = fx.rev || {};
     n.send.gain.setTargetAtTime(r.on ? (r.send ?? 0.25) : 0, now, 0.05);
+
+    // 开关变化时同步切换直通 / 链路过
+    this.routeTrack(n, fxAnyOn(fx));
   }
 
   resume() {
@@ -312,22 +345,27 @@ export class AudioEngine {
       const send = ctx.createGain();
       send.gain.value = 0;
 
-      src.connect(g).connect(m).connect(hp).connect(low).connect(mid).connect(high)
+      // 效果器链的输入（m → hp）由 routeTrack 决定接不接，这里先连到 post 段
+      src.connect(g).connect(m);
+      m.connect(hp).connect(low).connect(mid).connect(high)
         .connect(comp).connect(compMakeup).connect(shaper).connect(post);
       post.connect(dlyDry).connect(dsum);
       post.connect(dly);
       dly.connect(dlyFb).connect(dly);
       dly.connect(dlyWet).connect(dsum);
-      dsum.connect(p).connect(an).connect(this.master);
       dsum.connect(send).connect(this.reverb);
+      p.connect(an).connect(this.master);
 
       try {
         src.start(when, offset);
       } catch {
         continue;
       }
-      const entry = { src, g, m, p, an, hp, low, mid, high, comp, compMakeup, shaper, dly, dlyFb, dlyWet, dlyDry, post, dsum, send, satKey: '' };
+      const entry = { src, g, m, p, an, hp, low, mid, high, comp, compMakeup, shaper, dly, dlyFb, dlyWet, dlyDry, post, dsum, send, satKey: '', fxOn: null };
       this.nodes.set(t.id, entry);
+      // 效果器全关时让 m 直接接声像：不经过 EQ / 压缩 / 2x 波形整形 / 延迟，
+      // 播放的就是文件本身（实测整条链会掉 0.2 dB 并引入 -35 dB 级 HF 染色）
+      this.routeTrack(entry, fxAnyOn(t.fx));
       if (t.fx) this.applyFx(t.id, t.fx);
     }
   }
@@ -385,12 +423,16 @@ export class AudioEngine {
     return Math.sqrt(sum / buf.length);
   }
 
-  /** 把浏览器解码出的音频编码成 16bit PCM WAV，供后端统一处理 */
+  /** 把浏览器解码出的音频编码成 24bit PCM WAV，供后端统一处理
+   *  用 24bit 而不是 16bit：导入 MP3/FLAC 时不再额外丢掉 48 dB 动态余量，
+   *  与工程内部的 24bit 落盘规格一致。
+   */
   static encodeWav(buffer) {
     const chs = Math.min(2, buffer.numberOfChannels);
     const len = buffer.length;
     const sr = buffer.sampleRate;
-    const bytes = 44 + len * chs * 2;
+    const bps = 3;                        // bytes per sample
+    const bytes = 44 + len * chs * bps;
     const ab = new ArrayBuffer(bytes);
     const view = new DataView(ab);
     const str = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
@@ -402,20 +444,24 @@ export class AudioEngine {
     view.setUint16(20, 1, true);
     view.setUint16(22, chs, true);
     view.setUint32(24, sr, true);
-    view.setUint32(28, sr * chs * 2, true);
-    view.setUint16(32, chs * 2, true);
-    view.setUint16(34, 16, true);
+    view.setUint32(28, sr * chs * bps, true);
+    view.setUint16(32, chs * bps, true);
+    view.setUint16(34, bps * 8, true);
     str(36, 'data');
-    view.setUint32(40, len * chs * 2, true);
+    view.setUint32(40, len * chs * bps, true);
 
     const chans = [];
     for (let c = 0; c < chs; c++) chans.push(buffer.getChannelData(c));
+    const u8 = new Uint8Array(ab);
     let o = 44;
     for (let i = 0; i < len; i++) {
       for (let c = 0; c < chs; c++) {
-        let s = Math.max(-1, Math.min(1, chans[c][i]));
-        view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-        o += 2;
+        const x = Math.max(-1, Math.min(1, chans[c][i]));
+        const v = Math.round(x < 0 ? x * 0x800000 : x * 0x7fffff);
+        u8[o] = v & 0xff;
+        u8[o + 1] = (v >> 8) & 0xff;
+        u8[o + 2] = (v >> 16) & 0xff;
+        o += 3;
       }
     }
     return new Blob([ab], { type: 'audio/wav' });

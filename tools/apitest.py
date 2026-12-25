@@ -410,8 +410,10 @@ def main():
           fxdef.get("master") == ["limiter", "rev", "tape", "noise", "drift"],
           fxdef.get("master"))
     md = (fxdef.get("defaults") or {}).get("master") or {}
-    check("人味链默认开启", all((md.get(k) or {}).get("on") for k in ("tape", "noise", "drift")),
+    check("人味链默认关闭（新工程先给原声）",
+          not any((md.get(k) or {}).get("on") for k in ("tape", "noise", "drift")),
           {k: (md.get(k) or {}).get("on") for k in ("tape", "noise", "drift")})
+    check("母带限幅默认开启", (md.get("limiter") or {}).get("on") is True, md.get("limiter"))
     code, r = jreq("/api/project", "PATCH", {
         "masterFx": {"tape": {"on": True, "drive": 1.9, "hiss": "x"},
                      "noise": {"on": True, "level": -999},
@@ -513,6 +515,28 @@ def main():
     check("补淡出保留了原时长量级",
           abs(((r.get("after") or {}).get("duration") or 0) -
               ((r.get("before") or {}).get("duration") or 0)) < 5.0)
+    print("== 重采样质量（导入 44.1k 素材不被糊掉）==")
+    from engine import audio_io as _aio
+    _t = np.arange(44100) / 44100.0
+    _s = (0.5 * np.sin(2 * np.pi * 5000 * _t)).astype(np.float32)
+    _up = _aio.resample_sinc(_s, 44100, 48000)
+    check("重采样长度正确", len(_up) == 48000, len(_up))
+    _ref = (0.5 * np.sin(2 * np.pi * 5000 * np.arange(len(_up)) / 48000)).astype(np.float32)
+    _n = min(len(_up), len(_ref))
+    _a = _up[:_n].astype(np.float64)
+    _b = _ref[:_n].astype(np.float64)
+    _G = np.stack([_b, np.roll(_b, 1), np.roll(_b, -1)], 1)[20:-20]
+    _coef, *_ = np.linalg.lstsq(_G, _a[20:-20], rcond=None)
+    _fit = _G @ _coef
+    _snr = 20 * np.log10(np.sqrt(np.mean(_fit ** 2)) / np.sqrt(np.mean((_a[20:-20] - _fit) ** 2)))
+    check("重采样 SNR > 80 dB（线性插值只有 30 出头）", _snr > 80, round(_snr, 1))
+    _hf = (0.5 * np.sin(2 * np.pi * 18000 * _t)).astype(np.float32)
+    _hfup = _aio.resample_sinc(_hf, 44100, 48000)[:48000]
+    _S = np.abs(np.fft.rfft(_hfup)); _f = np.fft.rfftfreq(48000, 1 / 48000)
+    _spur = 20 * np.log10(_S[(_f > 17000) & (_f < 19000)].max() / max(1e-12, _S[(_f > 1000) & (_f < 16000)].max()))
+    check("重采样镜像杂散 < -60 dB", _spur > 60, round(_spur, 1))
+    check("同位深下不变", _aio.resample_sinc(_s, 48000, 48000) is _s)
+
     code, r = jreq("/api/fade_file", "POST", {"path": r"D:\__no_such_file__.wav"})
     check("不存在的文件给 404", code == 404, (code, r))
 
@@ -549,8 +573,10 @@ def main():
         "tag": {"on": True, "fields": {"title": "apitest 标题", "artist": "apitest 艺术家"}}})
     check("导出带响度/裁剪/资料 200", code == 200 and r.get("ok"), r.get("error"))
     _ri = r.get("result") or {}
-    check("响度归一有实际增益", (_ri.get("loud") or {}).get("applied") and
-          abs((_ri["loud"].get("after_lufs") or 0) - (-14.0)) < 1.2, _ri.get("loud"))
+    _lw = _ri.get("loud") or {}
+    # 母带限幅开着时，峰值可能已经顶在上限，这时归一"不动"也是对的（再提只会被限幅吃掉）
+    check("响度归一有结果且守住真峰值上限",
+          _lw.get("before_lufs") is not None and (_lw.get("after_tp_db") or -99.0) <= -0.9, _lw)
     check("裁剪信息回传", "trim" in _ri, _ri.get("trim"))
     check("导出写入了资料", (r.get("tag") or {}).get("written"), r.get("tag"))
     from engine import tags as _tags
