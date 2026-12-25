@@ -451,7 +451,7 @@ async function runArrange() {
   const align = $('#arrAlign').value;
   const start = align === 'end' ? totalDuration() : parseFloat($('#arrStart').value || '0');
   try {
-    busy(true, '正在合成编曲…', '鼓组 / 贝斯 / 和弦 / 琶音');
+    busy(true, '正在合成编曲…', '鼓组 / 贝斯 / 和弦 / 琶音 / 弦乐 / 旋律');
     await flushPatches();
     const r = await api.arrange({
       bpm: parseFloat($('#bpmInput').value || S.bpm || 96),
@@ -465,6 +465,7 @@ async function runArrange() {
       useSamples: arrSource === 'sample',
       humanize: parseFloat($('#arrHum').value || '0.35'),
       useInstruments: arrSource === 'sample' && !!(caps.instruments && caps.instruments.length),
+      chordsInst: ($('#arrTimbre') && $('#arrTimbre').value) || 'auto',
     });
     S = r.state;
     for (const t of r.tracks) {
@@ -1990,7 +1991,7 @@ function buildSelects() {
       il.innerHTML = '真实乐器：' + list.map((i) =>
         `<strong>${esc(i.id)}</strong> ${i.samples} 个采样 / ${i.vel_layers || '?'} 层力度`
         + ` · 音域 ${i.keys[0]}–${i.keys[1]}`).join(' · ');
-      il.title = '多层力度 + round-robin 轮换采样，和弦/贝斯/琶音优先用它们';
+      il.title = '多层力度 + round-robin 轮换采样；和弦/贝斯/琶音/铺底/旋律都优先用它们';
     }
   }
 }

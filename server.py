@@ -561,19 +561,23 @@ class Api(BaseHTTPRequestHandler):
         start = max(0.0, _fnum(payload.get("start"), 0.0, 0.0, 3600.0))
         humanize = _fnum(payload.get("humanize"), 0.35, 0.0, 1.0)
         use_instruments = bool(payload.get("useInstruments", True))
+        chords_inst = str(payload.get("chordsInst") or "auto")
 
         t0 = time.time()
         try:
             res = arranger.arrange(bpm, key, scale, genre, bars, progression, parts,
                                    use_samples=bool(payload.get("useSamples", True)),
-                                   humanize=humanize, use_instruments=use_instruments)
+                                   humanize=humanize, use_instruments=use_instruments,
+                                   chords_inst=chords_inst)
         except ValueError as e:
             self._err(f"无法生成编曲：{e}", 400)
             return
         state = project.load()
         state["bpm"] = round(bpm, 2)
-        names = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音"}
-        colors = {"drums": "#F472B6", "bass": "#22D3EE", "chords": "#A78BFA", "arp": "#FBBF24"}
+        names = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音",
+                 "pad": "弦乐铺底", "lead": "旋律线"}
+        colors = {"drums": "#F472B6", "bass": "#22D3EE", "chords": "#A78BFA",
+                  "arp": "#FBBF24", "pad": "#34D399", "lead": "#F87171"}
         created = []
         for name, y in res["tracks"].items():
             fname = f"{project.new_id('ar')}_{name}.wav"

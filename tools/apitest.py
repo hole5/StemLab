@@ -437,6 +437,30 @@ def main():
                   r.get("meta", {}).get("instruments"))
             peak = float(drums[0].get("peak", 0)) if drums and "peak" in drums[0] else -1
             check("鼓轨电平合理（有峰值信息则 0.2–0.95）", peak == -1 or 0.2 <= peak <= 0.95, peak)
+
+        # 新乐器：弦乐铺底 / 旋律线两个声部 + 和弦音色选择
+        code, r = jreq("/api/arrange", "POST", {
+            "bpm": 96, "key": "C", "scale": "major", "genre": "pop", "bars": 2,
+            "progression": "I-V", "humanize": 0.4, "useInstruments": True,
+            "chordsInst": "rhodes",
+            "parts": {"drums": False, "bass": False, "chords": False, "arp": False,
+                      "pad": True, "lead": True},
+        })
+        names = [t["name"] for t in r.get("tracks", [])]
+        check("铺底 + 旋律能各自出一条轨", code == 200 and len(names) == 2, names)
+        check("新声部名称正确", any("弦乐铺底" in n for n in names) and any("旋律线" in n for n in names),
+              names)
+        pad = [t for t in r.get("tracks", []) if "弦乐铺底" in t["name"]]
+        check("铺底轨时长正常（>0）", bool(pad) and float(pad[0].get("duration") or 0) > 0,
+              pad[0].get("duration") if pad else None)
+
+        code, r = jreq("/api/arrange", "POST", {
+            "bpm": 96, "genre": "pop", "bars": 2, "progression": "I-V",
+            "useInstruments": True, "chordsInst": "piano",
+            "parts": {"drums": False, "bass": False, "chords": True, "arp": False},
+        })
+        check("和弦音色可指定（piano）", code == 200 and "piano" in (r.get("meta", {}).get("instruments") or []),
+              r.get("meta", {}).get("instruments"))
     else:
         print("    （未装真实乐器库，跳过真乐器相关断言）")
 

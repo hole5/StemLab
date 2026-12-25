@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 import numpy as np
 
@@ -45,10 +46,19 @@ PRIMARY = {
     "bass": ("swagbass_clean.sfz",),
     "guitar": ("emily_clean.sfz",),
     "drums": ("kit.sfz",),
+    # 第二批（持续音乐器靠 loop 点延长，见 _loop_extend）
+    "epiano": ("Wurlitzer EP200.sfz",),
+    "rhodes": ("_jRhodes-both-looped.sfz", "_jRhodes-stereo-looped.sfz"),
+    "organ": ("Orgue Eglise Full.sfz",),
+    "cello": ("01- Bowed (velocity layer).sfz",),
+    "marimba": ("Terkelsen's Marimba.sfz",),
+    "flute": ("Ixox Flute.sfz",),
 }
 
-# 各库录制电平差异较大，这里给一个固定补偿，让编曲里三类乐器音量齐平（实测标定值）
-LIB_TRIM = {"piano": 1.0, "bass": 2.1, "guitar": 1.6, "drums": 1.0}
+# 各库录制电平差异较大，这里给一个固定补偿，让编曲里各类乐器音量齐平（实测标定值）
+LIB_TRIM = {"piano": 1.0, "bass": 2.1, "guitar": 1.6, "drums": 1.0,
+            "epiano": 1.5, "rhodes": 0.9, "organ": 1.2, "cello": 2.2,
+            "marimba": 1.25, "flute": 0.85}
 
 # 力度曲线已经录在样本里（vl1 就是轻打），再乘一遍会把弱奏压死
 NO_VEL_CURVE = {"drums"}
@@ -181,12 +191,13 @@ def parse_sfz(path: str) -> list[dict]:
         ops = {}
         ops.update(base)
         ops.update(rg)
-        # CC 触发的层（延音踏板共鸣、半踏板、释放音）不是按键触发，跳过
-        if any(k.startswith(("locc", "hicc", "sw_locc", "sw_hicc", "on_locc")) for k in ops):
-            continue
         sample = ops.get("sample", "")
         if not sample:
             continue
+        # CC 触发的层（延音踏板共鸣、颤音深度、半踏板、释放音）不改键位也能响，
+        # 但不能当成主力音区：这里标记出来，选样本时优先挑"无条件"那一层。
+        cc_only = any(k.startswith(("locc", "hicc", "sw_locc", "sw_hicc",
+                                    "on_locc", "on_hicc")) for k in ops)
         rel = _expand(sample, defines).replace("\\", "/").lstrip("/")
         if any(rel.lower().startswith(d + "/") or f"/{d}/" in rel.lower() for d in SKIP_DIRS):
             continue
@@ -201,6 +212,10 @@ def parse_sfz(path: str) -> list[dict]:
         hi = _key_to_midi(ops.get("hikey", ops.get("key", 127)), 127)
         if ops.get("key") and "lokey" not in ops:
             lo = hi = _key_to_midi(ops["key"])
+        # 循环点（弦乐 / 风琴 / 长笛这类持续音全靠它，没有就按 one-shot 播）
+        mode = str(ops.get("loop_mode", "")).strip().lower()
+        loop = mode in ("loop_continuous", "loop_sustain", "loop_until_release") or \
+            ("loop_start" in ops and "loop_end" in ops and mode != "one_shot")
         out.append({
             "sample": path_ok,
             "lokey": max(0, min(lo, hi)),
@@ -213,8 +228,43 @@ def parse_sfz(path: str) -> list[dict]:
             "pan": max(-1.0, min(1.0, _num(ops.get("pan", 0), 0.0) / 100.0)),
             "seq_len": int(_num(ops.get("seq_length", 1), 1)),
             "seq_pos": int(_num(ops.get("seq_position", 1), 1)),
+            "loop": bool(loop),
+            "loop_start": int(_num(ops.get("loop_start", 0), 0)),
+            "loop_end": int(_num(ops.get("loop_end", 0), 0)),
+            "cc": bool(cc_only),
         })
     return out
+
+
+def _loop_extend(x: np.ndarray, loop_start: int, loop_end: int, need: int) -> np.ndarray:
+    """把样本按 loop 段循环复制到 need 帧，并在两处接缝做 6ms 交叉淡化，避免咔哒声。
+
+    弦乐 / 风琴 / 长笛这类持续音，SFZ 里通常只录了 1–3 秒 + loop 点，
+    不支持 loop 就只能发出一个短促的音，编曲里根本铺不出长和弦。
+    """
+    n = x.shape[0]
+    ls = max(0, min(int(loop_start or 0), n - 2))
+    le = int(loop_end or 0)
+    if le <= ls + 8 or le > n:
+        le = n
+        ls = max(0, min(ls, n // 2))
+    seg = x[ls:le].copy()
+    if seg.shape[0] < 8:
+        return x
+    fade = min(int(0.006 * SR), max(4, seg.shape[0] // 20))
+    # 循环段自己首尾先融合一下，循环起来才没有接缝
+    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)[:, None]
+    head = seg[:fade].copy()
+    seg[:fade] = seg[:fade] * ramp + seg[-fade:] * (1.0 - ramp)
+    seg[-fade:] = seg[-fade:] * (1.0 - ramp) + head * ramp
+
+    out = [x[:le]]
+    total = le
+    while total < need:
+        out.append(seg)
+        total += seg.shape[0]
+    y = np.concatenate(out, axis=0)[:need]
+    return np.ascontiguousarray(y, dtype=np.float32)
 
 
 # ---------------------------------------------------------------- 样本读取
@@ -262,8 +312,14 @@ class Instrument:
     # -- 选样本 ------------------------------------------------------
     def pick(self, midi: int, vel: int = 100, rng: np.random.Generator | None = None) -> dict | None:
         vel = int(max(0, min(127, vel)))
-        cands = [r for r in self.regions
-                 if r["lokey"] <= midi <= r["hikey"] and r["lovel"] <= vel <= r["hivel"]]
+        base = [r for r in self.regions if r["lokey"] <= midi <= r["hikey"]]
+        if not base:
+            base = self.regions
+        # 优先"不靠 CC 触发"的那一层：CC 层通常是颤音 / 半踏板 / 释放音等叠加层
+        plain = [r for r in base if not r.get("cc")]
+        if plain:
+            base = plain
+        cands = [r for r in base if r["lovel"] <= vel <= r["hivel"]]
         if not cands:                      # 力度落在空隙里：只看键区，力度取最近层
             cands = [r for r in self.regions if r["lokey"] <= midi <= r["hikey"]]
             if not cands:                  # 音高超出音域：找最近的键区并移调
@@ -301,6 +357,13 @@ class Instrument:
             return None
         semis = (float(midi) - r["center"]) + (r["tune"] + detune_cents) / 100.0
         ratio = float(2.0 ** (semis / 12.0))
+
+        # 持续音乐器：样本带 loop 点、并且这次要按的时长比样本本身长，就把 loop 段接起来
+        if r.get("loop") and dur is not None and dur > 0:
+            need = int((dur + 0.12) * SR * ratio) + 2
+            if need > x.shape[0]:
+                x = _loop_extend(x, r.get("loop_start", 0), r.get("loop_end", 0), need)
+
         n_out = max(2, int(round(x.shape[0] / ratio)))
         idx = np.arange(n_out) * ratio
         idx = np.clip(idx, 0, x.shape[0] - 1)
@@ -331,6 +394,9 @@ class Instrument:
         return y
 
     def info(self) -> dict:
+        cached = getattr(self, "_info", None)
+        if cached is not None:
+            return dict(cached)
         samples = {r["sample"] for r in self.regions}
         # 力度层数：按"单个键区"里有多少层算（套鼓每件鼓单独有自己的层）
         by_key: dict[tuple, set] = {}
@@ -339,13 +405,25 @@ class Instrument:
         layers = max((len(s) for s in by_key.values()), default=0)
         # round-robin：同一音高/力度下的 seq_length 最大轮数
         rr = max((r["seq_len"] for r in self.regions), default=1)
-        return {"id": self.id, "sfz": os.path.basename(self.sfz), "regions": len(self.regions),
-                "samples": len(samples), "keys": list(self.keys),
-                "vels": layers, "vel_layers": layers, "round_robin": rr}
+        d = {"id": self.id, "sfz": os.path.basename(self.sfz), "regions": len(self.regions),
+             "samples": len(samples), "keys": list(self.keys),
+             "vels": layers, "vel_layers": layers, "round_robin": rr}
+        self._info = d
+        return dict(d)
+
+
+_SCAN_CACHE: dict = {"ts": 0.0, "val": {}}
+_SCAN_TTL = 20.0
 
 
 def _scan() -> dict[str, tuple[float, str]]:
-    """{lib_id: (mtime, sfz_path)}：每个库取名字最短的 sfz 当主定义。"""
+    """{lib_id: (mtime, sfz_path)}：每个库取 PRIMARY 指定的 sfz，没有就退到名字最短的那个。
+
+    有的库把 sfz 放在子目录里（`Programs/`、`Wurlitzer EP200/`），所以这里递归找。
+    结果缓存 20 秒——目录很大（几百 MB、上千个 wav），每次请求都走一遍太慢。
+    """
+    if _SCAN_CACHE["val"] and time.time() - _SCAN_CACHE["ts"] < _SCAN_TTL:
+        return _SCAN_CACHE["val"]
     out: dict[str, tuple[float, str]] = {}
     if not os.path.isdir(LIB_ROOT):
         return out
@@ -353,19 +431,23 @@ def _scan() -> dict[str, tuple[float, str]]:
         d = os.path.join(LIB_ROOT, lib)
         if not os.path.isdir(d):
             continue
-        sfzs = [f for f in os.listdir(d) if f.lower().endswith(".sfz")]
-        if not sfzs:
+        found: dict[str, str] = {}
+        for dirpath, dirs, files in os.walk(d):
+            dirs[:] = [x for x in dirs if x.lower() not in SKIP_DIRS]
+            for f in files:
+                if f.lower().endswith(".sfz"):
+                    found.setdefault(f, os.path.join(dirpath, f))
+        if not found:
             continue
-        want = [w for w in PRIMARY.get(lib, ()) if w in sfzs]
-        if want:
-            sfzs = want
-        else:
-            sfzs.sort(key=lambda f: (len(f), f))
-        p = os.path.join(d, sfzs[0])
+        pick = next((found[w] for w in PRIMARY.get(lib, ()) if w in found), None)
+        if pick is None:
+            pick = min(found.values(), key=lambda p: (len(os.path.basename(p)), p))
         try:
-            out[lib] = (os.path.getmtime(p), p)
+            out[lib] = (os.path.getmtime(pick), pick)
         except OSError:
             pass
+    _SCAN_CACHE["val"] = out
+    _SCAN_CACHE["ts"] = time.time()
     return out
 
 

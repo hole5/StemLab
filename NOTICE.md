@@ -15,6 +15,12 @@
 | **Virtuosity Drums** | 原声套鼓采样（10 件 / 160 采样） | **CC0-1.0** | `python tools\fetch_instruments.py drums` |
 | **Splendid Grand Piano** | 钢琴采样 | CC0-1.0（源自 sfzinstruments） | 同上 |
 | **swagbass / Emily Guitar** 等 SFZ 音源 | 贝斯 / 吉他采样 | 见 sfzinstruments 各库 README（CC0 或自由使用） | 同上 |
+| **GregSullivan.E-Pianos** | Wurlitzer EP200 电钢采样 | **CC0-1.0** | `python tools\fetch_instruments.py epiano` |
+| **jlearman.jRhodes3c** | Fender Rhodes 电钢采样（循环点） | **CC0-1.0** | `python tools\fetch_instruments.py rhodes` |
+| **OrgueEglise** | 教堂管风琴采样 | **CC0-1.0** | `python tools\fetch_instruments.py organ` |
+| **karoryfer-bigcat.cello** | 大提琴（弓奏 / 拨奏 / 断奏） | **CC0-1.0** | `python tools\fetch_instruments.py cello` |
+| **Terkelsen.Marimba** | 马林巴采样 | **CC0-1.0** | `python tools\fetch_instruments.py marimba` |
+| **Ixox.Flute** | 长笛采样 | **CC0-1.0** | `python tools\fetch_instruments.py flute` |
 | **ACE-Step 1.5**（可选，未内置） | 生成式伴奏 | Apache-2.0 | 自行按 `docs/ACE-Step接入.md` 接入 |
 
 ## GPL 说明（重要）
@@ -28,5 +34,5 @@ ffmpeg 以独立可执行文件、通过命令行/管道调用的方式使用，
 
 ## 采样库与音频内容
 
-`fetch_instruments.py` 只下载上述开源/CC0 采样，下载后体积约 **820 MB**，位于 `samples\`（已 `.gitignore`）。
+`fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **1.3 GB**（按需单个装，比如只要电钢和大提琴约 200 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
 仓库内不含任何商业音源、商业歌曲或用户上传音频。

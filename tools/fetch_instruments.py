@@ -59,6 +59,49 @@ LIBS = [
         "why": "真实原声套鼓（Overhead 立体声麦），最多 16 层力度 + 4 路轮换",
         "sparse": True,
     },
+    # ---- 第二批：把音色铺开（电钢 / 风琴 / 弦乐 / 马林巴 / 长笛）
+    {
+        "id": "epiano",
+        "repo": "sfzinstruments/GregSullivan.E-Pianos",
+        "sfz": "Wurlitzer EP200/Wurlitzer EP200.sfz",
+        "license": "CC0-1.0（Greg Sullivan）",
+        "why": "Wurlitzer EP200 电钢琴（另带 CP80、Hohner Pianet T），流行 / Lo-fi 和弦首选",
+    },
+    {
+        "id": "rhodes",
+        "repo": "sfzinstruments/jlearman.jRhodes3c",
+        "sfz": "jRhodes3c-looped-flac-sfz/_jRhodes-both-looped.sfz",
+        "license": "CC0-1.0（Jeff Learman，1977 Rhodes Mark I）",
+        "why": "1977 Rhodes 电钢琴，带 loop 的短样本，铺底与琶音都合适",
+    },
+    {
+        "id": "organ",
+        "repo": "sfzinstruments/OrgueEglise",
+        "sfz": "Orgue Eglise Full.sfz",
+        "license": "CC0-1.0（Greg Sullivan）",
+        "why": "教堂管风琴全音栓，持续音铺底（靠 loop 点延长）",
+    },
+    {
+        "id": "cello",
+        "repo": "sfzinstruments/karoryfer-bigcat.cello",
+        "sfz": "Programs/01- Bowed (velocity layer).sfz",
+        "license": "CC0-1.0（Karoryfer Samples × Bigcat Instruments）",
+        "why": "真大提琴（弓奏多层力度 + 拨奏），做弦乐铺底与低音线条",
+    },
+    {
+        "id": "marimba",
+        "repo": "sfzinstruments/Terkelsen.Marimba",
+        "sfz": "Terkelsen's Marimba.sfz",
+        "license": "CC0-1.0（Anders Terkelsen）",
+        "why": "真马林巴，琶音与点缀音色，自带柔和衰减",
+    },
+    {
+        "id": "flute",
+        "repo": "sfzinstruments/Ixox.Flute",
+        "sfz": "Ixox Flute.sfz",
+        "license": "CC0-1.0（Xavier Hosxe，Ixox）",
+        "why": "长笛，用来在中高频加一条旋律线",
+    },
 ]
 
 # 套鼓只装这几件、这几支麦（整库 1.4 GB 有 7 支麦，Overhead 一支就够编曲用）

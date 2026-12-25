@@ -55,6 +55,22 @@ PATTERNS = {
 GENRE_LABEL = {"pop": "流行 Pop", "edm": "电子 EDM", "rock": "摇滚 Rock",
                "lofi": "Lo-fi", "ballad": "抒情 Ballad"}
 
+# 每种风格默认用哪件真乐器弹和弦（用户选了具体音色就以用户的为准）
+CHORD_TIMBRE = {"pop": "piano", "edm": "epiano", "rock": "organ",
+                "lofi": "rhodes", "ballad": "piano"}
+
+# 可选的音色（前端下拉里列这些；没装的真乐器会自动退回钢琴 / 合成）
+TIMBRE_LABEL = {
+    "auto": "自动（按风格）",
+    "piano": "原声钢琴",
+    "epiano": "电钢 · Wurlitzer",
+    "rhodes": "电钢 · Rhodes",
+    "organ": "管风琴",
+    "guitar": "电吉他",
+    "marimba": "马林巴",
+    "cello": "大提琴",
+}
+
 
 def _hz(midi: float) -> float:
     return 440.0 * 2.0 ** ((midi - 69.0) / 12.0)
@@ -266,7 +282,7 @@ def parse_progression(text: str, key_pc: int, scale: list[int]) -> list[list[int
 def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             progression: str, parts: dict[str, bool],
             use_samples: bool = True, humanize: float = 0.35,
-            use_instruments: bool = True) -> dict:
+            use_instruments: bool = True, chords_inst: str = "auto") -> dict:
     key_pc = NOTES.get(key, 0)
     scale = SCALES.get(scale_name, SCALES["major"])
     pat = PATTERNS.get(genre, PATTERNS["pop"])
@@ -282,19 +298,30 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
     rng = np.random.default_rng(20261225 + int(bpm) * 7 + int(bars) * 13 + int(hum * 100))
 
     tracks = {k: np.zeros((total, 2), dtype=np.float32)
-              for k in ("drums", "bass", "chords", "arp")}
+              for k in ("drums", "bass", "chords", "arp", "pad", "lead")}
 
     # ---- 真实乐器（多层采样）：装了就优先用，没装自动退回采样库 / 合成
     ins = {}
     if use_instruments:
         try:
             from . import instruments as _ins
-            for iid in ("piano", "bass", "guitar", "drums"):
+            for iid in ("piano", "bass", "guitar", "drums",
+                        "epiano", "rhodes", "organ", "cello", "marimba", "flute"):
                 got = _ins.get(iid)
                 if got:
                     ins[iid] = got
         except Exception:
             ins = {}
+
+    # 和弦用哪件乐器：用户选了就用（没装自动退回），没选按风格
+    chord_id = (chords_inst or "auto").strip()
+    if chord_id == "auto" or chord_id not in ins:
+        chord_id = CHORD_TIMBRE.get(genre, "piano")
+    if chord_id not in ins:
+        chord_id = "piano" if "piano" in ins else None
+    # 铺底 / 旋律也各挑一件：没有弦乐就用风琴，没有长笛就用马林巴
+    pad_id = next((i for i in ("cello", "organ", "rhodes", "piano") if i in ins), None)
+    lead_id = next((i for i in ("flute", "marimba", "guitar", "epiano", "piano") if i in ins), None)
 
     kick, snare, hat, hat_o, clap = _kick(), _snare(), _hat(False), _hat(True), _clap()
     src = {}
@@ -425,16 +452,16 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 put(tracks["bass"], t0 + s * step + jit(0.008),
                     _bass_note(midi, step * 3.4) if sig is None else sig, 0.85)
 
-        # ---- 和弦铺底（真钢琴，一记一次，靠样本自己的衰减）
+        # ---- 和弦铺底（真乐器一击一次，靠样本自己的衰减；音色按风格或用户指定）
         if parts.get("chords", True):
             strum = 0.004 + 0.020 * hum          # 和弦扫弦/手指不同时落下的错位
             for i, midi in enumerate(chord):
                 pan = -0.35 if i % 2 == 0 else 0.35
-                sig = play("piano", midi, vel(88, 16), bar_dur * 0.98, 0.85, spread=6)
+                sig = play(chord_id or "piano", midi, vel(88, 16), bar_dur * 0.98, 0.85, spread=6)
                 if sig is None:
                     sig = _pad_note(midi, bar_dur * 0.96)
                 put(tracks["chords"], t0 + i * strum + jit(0.004), sig, 0.62, pan=pan)
-            # 空气层：留一点点氛围采样垫在真钢琴下面
+            # 空气层：留一点点氛围采样垫在真乐器下面
             if use_samples:
                 try:
                     from . import samples as _smp
@@ -458,6 +485,36 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 put(tracks["arp"], t0 + s * step + jit(0.012),
                     _pluck_note(midi, step * 1.6) if sig is None else sig, 0.72, pan=pan)
 
+        # ---- 弦乐 / 风琴铺底：整小节长音（靠样本 loop 点延长），垫在下面补厚度
+        if parts.get("pad", False):
+            low = [n - 12 for n in chord[:2]] + [chord[0] + 7 - 12]
+            for i, midi in enumerate(low):
+                midi = max(36, min(84, midi))
+                sig = play(pad_id, midi, vel(74, 10), bar_dur * 1.02, 0.42, spread=4) \
+                    if pad_id else None
+                if sig is None:
+                    sig = _pad_note(midi, bar_dur * 1.0) * np.float32(0.55)
+                put(tracks["pad"], t0 + i * 0.012, sig, 0.55,
+                    pan=(-0.25 if i % 2 == 0 else 0.25))
+
+        # ---- 旋律线：和弦音 + 经过音，落在强拍附近，长笛 / 马林巴轮着用
+        if parts.get("lead", False):
+            top = [n + 12 for n in chord]
+            top = [n if n <= 84 else n - 12 for n in top]
+            shape = [0, 2, 1, 2, 0, 1, 2, 1]           # 和弦音序，末音回落到五度
+            slots = (0, 3, 6, 8, 11, 14) if genre in ("pop", "ballad") else (0, 4, 8, 12)
+            for k, s in enumerate(slots):
+                midi = top[shape[k % len(shape)] % len(top)]
+                if k % 4 == 3:                          # 每四拍补一个经过音
+                    midi += 2 if genre != "rock" else -2
+                dur_note = step * (5.2 if genre == "ballad" else 3.2)
+                sig = play(lead_id, midi, vel(92, 14), dur_note, 0.55, spread=5) \
+                    if lead_id else None
+                if sig is None:
+                    sig = _pluck_note(midi, dur_note * 0.9)
+                put(tracks["lead"], t0 + s * step + jit(0.010), sig, 0.55,
+                    pan=(0.12 if k % 2 else -0.12))
+
     # 统一刻度：按"四轨相加"的峰值留 1dB 余量，避免混音时削波
     if tracks:
         mix_peak = float(np.max(np.abs(sum(tracks.values()))))
@@ -476,4 +533,5 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             "humanize": hum, "instruments": sorted(ins)}
 
 
-PART_LABEL = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音"}
+PART_LABEL = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音",
+              "pad": "弦乐铺底", "lead": "旋律线"}
