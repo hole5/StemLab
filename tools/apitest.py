@@ -41,13 +41,15 @@ def check(name, cond, extra=""):
         print(f"  FAIL  {name} {extra}")
 
 
-def req(path, method="GET", body=None, ctype="application/json", timeout=600):
+def req(path, method="GET", body=None, ctype="application/json", timeout=600, headers=None):
     data = None
     if body is not None:
         data = body if isinstance(body, (bytes, bytearray)) else json.dumps(body).encode()
     r = urllib.request.Request(BASE + path, data=data, method=method)
     if data is not None:
         r.add_header("Content-Type", ctype)
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             return resp.status, resp.read()
@@ -235,6 +237,15 @@ def main():
                       bool(it) and it["tags"].get("title") == "MP3 里的标题"
                       and it["tags"].get("artist") == "MP3 里的艺术家", it and it["tags"])
                 jreq("/api/tracks/" + rm["track"]["id"], "DELETE")
+            # 前端历史上只传了不带后缀的名字（"歌名" 而不是 "歌名.mp3"），这时服务端必须
+            # 靠文件头认出是 mp3，否则 ffmpeg 与 mutagen 都认不出容器、标签会全丢。
+            code, rn = jreq("/api/tracks?name=" + __import__("urllib.parse", fromlist=["quote"]).quote("没有后缀"),
+                            "POST", open(mp3, "rb").read(), ctype="application/octet-stream")
+            check("无后缀文件名也能导入 MP3", code == 200 and rn.get("ok"), rn.get("error"))
+            if rn.get("ok"):
+                check("无后缀导入也保留标签", rn["track"]["name"] == "MP3 里的标题",
+                      rn["track"]["name"])
+                jreq("/api/tracks/" + rn["track"]["id"], "DELETE")
         except Exception as e:
             print("  跳过 MP3 标签导入（编码器不可用：%s）" % e)
 
@@ -550,8 +561,8 @@ def main():
     })
     check("试听接口 200", code == 200 and r.get("ok"), r.get("error"))
     check("试听给出 A/B 两条地址",
-          (r.get("before_url") or "").startswith("/exports/_preview/")
-          and (r.get("after_url") or "").startswith("/exports/_preview/"), r.get("after_url"))
+          (r.get("before_url") or "").startswith("/preview/")
+          and (r.get("after_url") or "").startswith("/preview/"), r.get("after_url"))
     check("试听回传三档处理结果", all(isinstance(r.get(k), dict) for k in ("end", "loud", "trim")), list(r.keys()))
     _b, _a = r.get("before") or {}, r.get("after") or {}
     check("处理后不比原声长", _a.get("duration") <= _b.get("duration") + 0.01, (_b.get("duration"), _a.get("duration")))
@@ -559,10 +570,13 @@ def main():
           and isinstance(_a.get("lufs"), (int, float)), (_b.get("lufs"), _a.get("lufs")))
     if (r.get("loud") or {}).get("applied"):
         check("响度确实被拉起来了", _a["lufs"] > _b["lufs"], (_b.get("lufs"), _a.get("lufs")))
-    _probe = os.path.join(DATA_DIR, "exports", "_preview", "preview_after.wav")
+    _probe = os.path.join(DATA_DIR, "_preview", "preview_after.wav")
     check("试听文件真的落盘", os.path.isfile(_probe) and os.path.getsize(_probe) > 10000, _probe)
-    code, body = req("/exports/_preview/preview_after.wav")
-    check("子目录里的试听文件能取到", code == 200 and body[:4] == b"RIFF", (code, body[:4]))
+    code, body = req("/preview/preview_after.wav")
+    check("试听文件能取到", code == 200 and body[:4] == b"RIFF", (code, body[:4]))
+    code, body = req("/preview/preview_after.wav", headers={"Range": "bytes=-2048"})
+    check("试听文件支持后缀 Range（拖进度条）",
+          code == 206 and len(body) == 2048, (code, len(body)))
 
     # 结尾挂着静音、但音乐是"啪一下停住"的：auto 也要补一段淡出
     _sr8 = 48000

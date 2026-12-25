@@ -86,6 +86,8 @@ MIME = {
 
 # 所有会改动工程/磁盘的请求串行执行，避免并发读写 project.json 时互相覆盖
 WRITE_LOCK = threading.Lock()
+# 试听文件是固定的两个文件名，只保护写盘那一下，别让渲染过程也排队
+_PREVIEW_LOCK = threading.Lock()
 
 # caps 里最慢的是探测 ffmpeg / demucs，只缓存这一小块；
 # 乐器库、采样库、效果器这些"装了新的就该立刻看见"的部分每次现算（都很快）。
@@ -214,8 +216,15 @@ class Api(BaseHTTPRequestHandler):
             spec = rng[len("bytes="):].split(",")[0].strip()
             a, _, b = spec.partition("-")
             try:
-                start = int(a) if a else 0
-                end = int(b) if b else size - 1
+                if a:                                   # bytes=100-200 / bytes=100-
+                    start = int(a)
+                    end = int(b) if b else size - 1
+                else:                                   # bytes=-500 = 最后 500 字节
+                    if not b:
+                        start, end = 0, size - 1
+                    else:
+                        start = max(0, size - int(b))
+                        end = size - 1
             except ValueError:
                 start, end = 0, size - 1
             start = max(0, min(start, size - 1))
@@ -252,6 +261,10 @@ class Api(BaseHTTPRequestHandler):
             elif p == "/audio" and "f" in q:
                 name = os.path.basename(q["f"][0])
                 self._serve_file(os.path.join(project.TRACK_DIR, name))
+            elif p.startswith("/preview/"):
+                # 成品处理的试听文件，放在 data\_preview，不污染 data\exports
+                name = os.path.basename(p)
+                self._serve_file(os.path.join(project.PREVIEW_DIR, name))
             elif p.startswith("/exports/"):
                 # 允许 exports 下一层子目录（分轨目录 / _preview 试听），但不许穿越
                 rel = unquote(p[len("/exports/"):]).replace("\\", "/")
@@ -390,6 +403,24 @@ class Api(BaseHTTPRequestHandler):
         if not data:
             self._err("空文件")
             return
+        # 前端万一没带后缀（或名字被改过），按文件头把格式猜回来：
+        # 没有正确后缀 ffmpeg 选不到 demuxer、mutagen 也认不出容器，标签就全丢了。
+        if src_ext not in (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma", ".ape"):
+            head = data[:12]
+            if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+                src_ext = ".mp3"
+            elif head[:4] == b"fLaC":
+                src_ext = ".flac"
+            elif head[:4] == b"RIFF":
+                src_ext = ".wav"
+            elif head[4:8] == b"ftyp":
+                src_ext = ".m4a"
+            elif head[:4] == b"OggS":
+                src_ext = ".ogg"
+            elif head[:4] == b"FORM":
+                src_ext = ".aiff"
+        if src_ext and not os.path.splitext(raw_name)[1]:
+            raw_name = name + src_ext
         # 源文件的资料（标题/艺术家/封面…）先读出来，转成工程 wav 后原样带过去
         try:
             meta = tags.read_bytes(data, raw_name)
@@ -760,12 +791,11 @@ class Api(BaseHTTPRequestHandler):
         master = _fnum(payload.get("masterGain", 1.0), 1.0, 0.0, 2.0)
         t0 = time.time()
         mix = mixer.build_mix(tracks, master_gain=master, master_fx=payload.get("masterFx"))
-        out_dir = os.path.join(project.EXPORT_DIR, "_preview")
+        out_dir = project.PREVIEW_DIR
         os.makedirs(out_dir, exist_ok=True)
         # 原声：只过母带，不做结尾/响度/裁剪
         src = audio_io.PROJECT_SR
         before_path = os.path.join(out_dir, "preview_before.wav")
-        audio_io.write_wav(before_path, mix, src, 24)
         y = mix
         trim_info = {"applied": False}
         trim_spec = payload.get("trim")
@@ -779,19 +809,23 @@ class Api(BaseHTTPRequestHandler):
             y, loud_info = release_mod.make_loud(y, src, loud_spec)
         y, end_info = release_mod.make_end(y, src, payload.get("end") or {"on": True, "auto": True, "tail": 0.3})
         after_path = os.path.join(out_dir, "preview_after.wav")
-        audio_io.write_wav(after_path, y, src, 24)
-        stamp = int(time.time() * 1000)
         before_rep = release_mod.analyze(mix, src)
         after_rep = release_mod.analyze(y, src)
+        with _PREVIEW_LOCK:            # 连点两次渲染时不至于两份文件互相踩
+            audio_io.write_wav(before_path, mix, src, 24)
+            audio_io.write_wav(after_path, y, src, 24)
+            stamp = int(time.time() * 1000)
         self._json({
             "ok": True,
-            "before_url": "/exports/_preview/preview_before.wav?v=" + str(stamp),
-            "after_url": "/exports/_preview/preview_after.wav?v=" + str(stamp),
+            "before_url": "/preview/preview_before.wav?v=" + str(stamp),
+            "after_url": "/preview/preview_after.wav?v=" + str(stamp),
             "before": {"duration": before_rep.get("duration"), "lufs": before_rep.get("lufs"),
                        "true_peak_db": before_rep.get("true_peak_db"),
+                       "abrupt": (before_rep.get("end") or {}).get("abrupt"),
                        "tail_curve": before_rep.get("tail_curve")},
             "after": {"duration": after_rep.get("duration"), "lufs": after_rep.get("lufs"),
                       "true_peak_db": after_rep.get("true_peak_db"),
+                      "abrupt": (after_rep.get("end") or {}).get("abrupt"),
                       "tail_curve": after_rep.get("tail_curve")},
             "end": end_info, "loud": loud_info, "trim": trim_info,
             "elapsed": round(time.time() - t0, 1),

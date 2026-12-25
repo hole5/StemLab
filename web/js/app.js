@@ -10,6 +10,7 @@ const esc = (s) =>
 const engine = new AudioEngine();
 let S = { name: '未命名工程', bpm: 96, tracks: [] };
 let caps = { genres: {}, parts: {}, demucs: false, ffmpeg: false, root: 'D:\\StemLab' };
+let capsReady = false;
 let playing = false;
 let rafId = 0;
 let mixerSig = '';
@@ -337,20 +338,21 @@ async function importFiles(files) {
       if (isWav) {
         // WAV 原样上传可保留原始位深；服务端手写 RIFF 解析（含 float / EXTENSIBLE）
         try {
-          r = await api.upload(base, f);
+          // 必须把带后缀的真实文件名传过去：服务端靠后缀判断格式（mp3/m4a 解码）
+          r = await api.upload(f.name, f);
         } catch (e) {
           if (!buf) throw e;
           busy(true, `正在转换 ${f.name}`, '重新编码为标准 WAV');
-          r = await api.upload(base, AudioEngine.encodeWav(buf));
+          r = await api.upload(base + '.wav', AudioEngine.encodeWav(buf));
         }
       } else {
         // 非 WAV：把原文件直接交给服务端解码，这样 MP3/FLAC/M4A 里的标题/艺术家/封面
         // 才能跟着进工程（浏览器解码出来的 WAV 是裸音频，标签会全部丢掉）
         let origErr = null;
-        if (caps.ffmpeg !== false) {
+        if (!capsReady || caps.ffmpeg !== false) {
           try {
             busy(true, `正在导入 ${f.name}`, '服务端解码 · 保留文件资料');
-            r = await api.upload(base, f);
+            r = await api.upload(f.name, f);
           } catch (e) {
             origErr = e;
           }
@@ -361,7 +363,7 @@ async function importFiles(files) {
             throw new Error('这条音频浏览器和 ffmpeg 都解不开');
           }
           busy(true, `正在转换 ${f.name}`, '改用浏览器解码（该文件没有可读取的资料）');
-          r = await api.upload(base, AudioEngine.encodeWav(buf));
+          r = await api.upload(base + '.wav', AudioEngine.encodeWav(buf));
         }
       }
       if (buf) {
@@ -693,7 +695,7 @@ function exportPayload() {
 }
 
 async function runExport() {
-  if (!S.tracks.length) { toast('还没有音轨'); return; }
+  if (!S.tracks.length) { toast('还没有音轨'); return false; }
   try {
     busy(true, '正在导出混音…', '按当前音量 / 声像 / 静音状态合成');
     await flushPatches();
@@ -745,9 +747,11 @@ async function runExport() {
     $('#btnOpenDir').addEventListener('click', () => api.openFolder(r.dir).catch((e) => toast(e.message, 'err')));
     toast(`导出完成 · ${fmt(r.result.duration).slice(0, 5)}`, 'ok');
     if (r.result && r.result.mp3_error) toast(r.result.mp3_error, 'err');
+    return true;
   } catch (e) {
     busy(false);
     toast(`导出失败：${e.message}`, 'err');
+    return false;
   }
 }
 
@@ -884,19 +888,34 @@ let abUrls = { before: '', after: '' };
 let abBusy = false;
 
 function setAbSide(v) {
+  const at = $('#abAudio');
+  if (!abUrls[v]) {
+    // 设置改过之后旧试听就失效了，别让按钮看起来像坏了
+    $$('#abPick button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+    toast('设置改动过了，先点「① 渲染处理后的成品」重新渲染', 'err');
+    return;
+  }
   abSide = v;
   $$('#abPick button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
-  const at = $('#abAudio');
-  if (!at || !abUrls[v]) return;
-  const pos = at.currentTime;
+  if (!at) return;
+  const pos = Number.isFinite(at.currentTime) ? at.currentTime : 0;
   const wasPlaying = !at.paused;
-  at.src = abUrls[v];
-  const once = () => {
-    at.removeEventListener('loadedmetadata', once);
-    try { at.currentTime = Math.min(pos, (at.duration || pos) - 0.05); } catch (e) { /* 忽略 */ }
+  let done = false;
+  const restore = () => {
+    if (done) return;
+    const d = at.duration;
+    if (!Number.isFinite(d) || d <= 0) return;   // 元数据还没到，等下一个事件
+    done = true;
+    try { at.currentTime = Math.max(0, Math.min(pos, d - 0.1)); } catch (e) { /* 忽略 */ }
     if (wasPlaying) at.play().catch(() => {});
   };
-  at.addEventListener('loadedmetadata', once);
+  const onMeta = () => restore();
+  at.addEventListener('loadedmetadata', onMeta);
+  at.addEventListener('canplay', onMeta);
+  setTimeout(() => { at.removeEventListener('loadedmetadata', onMeta); at.removeEventListener('canplay', onMeta); }, 15000);
+  at.src = abUrls[v];
+  try { at.load(); } catch (e) { /* 忽略 */ }
+  if (at.readyState >= 1) restore();
 }
 
 async function runPreview() {
@@ -920,6 +939,7 @@ async function runPreview() {
       `<div class="ab-kv"><span>真峰值</span><b>${b.true_peak_db} → ${a.true_peak_db} dBTP</b></div>`,
       `<div class="ab-kv"><span>结尾</span><b>${e.applied ? `淡出 ${e.fade_out} s · 尾部静音 ${e.tail} s${e.silent_tail_kept ? ' · 淡出收在音乐末尾' : ''}` : '未处理'}</b></div>`,
       `<div class="ab-kv"><span>头尾空白</span><b>${t.applied ? `裁掉 头 ${t.cut_head} s / 尾 ${t.cut_tail} s` : '未裁'}</b></div>`,
+      `<div class="ab-kv"><span>结尾判定</span><b>${a.abrupt ? '仍有截断感（加大淡出）' : '正常收尾，平台不会挑'}</b></div>`,
     ];
     info.innerHTML = `<div class="ab-grid">${lines.join('')}</div>
       <p class="note">下面用「原声 / 处理后」切换试听，开关就在同一个播放位置，方便直接对比。</p>`;
@@ -930,7 +950,7 @@ async function runPreview() {
     if (a.tail_curve) {
       const wrap = $('#abChartWrap');
       wrap.hidden = false;
-      drawTailChart($('#abChart'), a.tail_curve, !!(a.tail_curve && a.tail_curve.abrupt));
+      drawTailChart($('#abChart'), a.tail_curve, !!a.abrupt);
     }
     toast(`试听已就绪 · ${r.elapsed}s 渲染`, 'ok');
   } catch (err) {
@@ -941,9 +961,8 @@ async function runPreview() {
 }
 
 async function exportFromMaster() {
-  await runExport();
-  const box = $('#expResult');
-  if (box && box.classList.contains('show')) openDrawer('export');
+  const ok = await runExport();
+  if (ok) openDrawer('export');
 }
 
 /* ------------------------------------------------------------------ 修已导出的成品 */
@@ -1667,6 +1686,14 @@ function fillTagForm() {
   if (!list.length) {
     head.textContent = tagFiles.length ? '未选择文件（点右侧一行）' : '未选择文件';
     if (readLine) readLine.textContent = '—';
+    // 清掉上一次留下的字段，否则打开面板会看到别人的旧值（容易误存）
+    for (const f of TAG_FIELDS) {
+      const el = document.getElementById('tg_' + f);
+      if (!el) continue;
+      el.value = '';
+      el.classList.remove('multi');
+      if (el.dataset.ph !== undefined) el.placeholder = el.dataset.ph;
+    }
     tagSetEnabled(false);
     renderTagCover();
     return;
@@ -1881,6 +1908,8 @@ function closeDrawer() {
   $('#drawer').classList.remove('open');
   $('#drawer').classList.remove('wide');
   $('#scrim').classList.remove('show');
+  const ab = $('#abAudio');
+  if (ab && !ab.paused) { try { ab.pause(); } catch (e) { /* 忽略 */ } }
 }
 
 /* ------------------------------------------------------------------ 初始化 */
@@ -2398,6 +2427,7 @@ async function boot() {
 
   try {
     caps = await api.caps();
+    capsReady = true;
   } catch {
     toast('无法连接本地服务，请用 start.bat 启动', 'err');
   }

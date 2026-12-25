@@ -213,6 +213,9 @@ def analyze(y: np.ndarray, sr: int) -> dict:
     end = end_analysis(y, sr)
     lu = lufs(y, sr)
     fade = suggest_fade(y, sr)
+    # 报告里的"建议淡出"只在真的需要时给：结尾本来收得干净就别再劝人加淡出
+    if not end["abrupt"] and fade > 0:
+        fade = 0.0
     issues: list[dict] = []
     if end["abrupt"]:
         issues.append({"key": "end_cut", "level": "err",

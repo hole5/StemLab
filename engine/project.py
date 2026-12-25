@@ -16,6 +16,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.environ.get("STEMLAB_DATA") or os.path.join(BASE, "data")
 TRACK_DIR = os.path.join(DATA, "tracks")
 EXPORT_DIR = os.path.join(DATA, "exports")
+PREVIEW_DIR = os.path.join(DATA, "_preview")
 BACKUP_DIR = os.path.join(DATA, "backups")
 STATE_PATH = os.path.join(DATA, "project.json")
 
@@ -31,7 +32,7 @@ def _empty() -> dict:
 
 
 def ensure_dirs() -> None:
-    for d in (DATA, TRACK_DIR, EXPORT_DIR, BACKUP_DIR):
+    for d in (DATA, TRACK_DIR, EXPORT_DIR, PREVIEW_DIR, BACKUP_DIR):
         os.makedirs(d, exist_ok=True)
 
 
