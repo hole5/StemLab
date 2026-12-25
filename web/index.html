@@ -56,6 +56,10 @@
       <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 7h16M4 12h10M4 17h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18.5" cy="12" r="2.2" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
       <span class="lbl">文件资料</span>
     </button>
+    <button class="btn ghost sponsor-btn" id="btnSponsor" title="自愿赞助支持开发 · 微信扫码">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 20s-7-4.35-7-9.3A4.2 4.2 0 0 1 12 8a4.2 4.2 0 0 1 7 2.7C19 15.65 12 20 12 20Z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/></svg>
+      <span class="lbl">赞助</span>
+    </button>
     <button class="btn primary" id="btnExport">
       <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 4v12m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 18v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round"/></svg>
       <span class="lbl">导出</span>
@@ -361,8 +365,42 @@
       </div>
     </section>
 
+    <section class="panel" data-panel="sponsor">
+      <p class="panel-desc">StemLab 全程在本机跑：<b>没有账号、没有广告、音频不出这台电脑</b>。如果它替你省下了时间，可以自愿赞助一点——完全自愿，给不给都不影响任何功能，也不解锁任何东西。</p>
+
+      <div class="sp-qr-card" id="spQrCard" title="点击放大，方便用手机扫">
+        <img src="/assets/sponsor-wechat.png" alt="微信收款码" id="spQrImg">
+        <span class="sp-qr-tip">点击放大 · 手机扫一扫</span>
+      </div>
+
+      <ol class="sp-steps">
+        <li><b>微信</b> → 右上角「+」→ <b>扫一扫</b></li>
+        <li>输入你想给的金额（<b>¥1 也是支持</b>）</li>
+        <li>备注写一句：你的 GitHub 名，或者想要的功能</li>
+      </ol>
+
+      <div class="sp-tiers">
+        <div class="sp-tier"><b>¥9.9</b><span>一杯咖啡</span></div>
+        <div class="sp-tier"><b>¥29</b><span>一晚电费 / 服务器</span></div>
+        <div class="sp-tier"><b>¥99</b><span>一块显卡的一角</span></div>
+      </div>
+
+      <p class="note" id="spWho">收款方是个人微信账户（暢蔚），仅用于自愿赞助，不开发票。</p>
+
+      <div class="sp-fine">
+        <b>赞助 ≠ 商用授权。</b>赞助只是表达支持，不构成 PolyForm Noncommercial 1.0.0 之外的使用许可，也不解锁额外功能、不优先排期。要把 StemLab 用于商业用途，请按项目里的 <code>COMMERCIAL-LICENSE.md</code> 申请书面授权（GitHub: <code>hole5/StemLab</code>）。
+      </div>
+    </section>
+
   </div>
 </aside>
+
+<div class="qr-modal" id="qrModal">
+  <div class="qr-modal-inner">
+    <img src="/assets/sponsor-wechat.png" alt="微信收款码">
+    <p>微信扫一扫 · 金额随意 · 备注写需求</p>
+  </div>
+</div>
 
 <div class="scrim" id="scrim"></div>
 

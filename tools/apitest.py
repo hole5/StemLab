@@ -2,6 +2,10 @@
 
 覆盖导入 / 分轨 / 编曲 / 改轨 / 效果器 / 修音和声 / 导出 / 删除 / 越权路径 / 参数健壮性。
 不依赖第三方库，只用标准库 urllib。
+
+默认行为：自己起一个**隔离实例**（独立端口 + 临时数据目录）跑，不会碰正在用的 data\\。
+给了 base_url 就是直接打那个实例——里面的「重置 / 删除」会真的清空它的工程，非交互环境需要
+STEMLAB_FORCE=1 才放行。
 """
 from __future__ import annotations
 
@@ -10,14 +14,16 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8770"
+BASE = None            # 在 main 之前确定（隔离实例 or 命令行给的地址）
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(HERE, "data", "_apitest")
+DATA_DIR = os.path.join(HERE, "data")   # 被测实例的数据根，隔离模式下会被替换
 
 ok_n = 0
 fail_n = 0
@@ -429,7 +435,7 @@ def main():
 
     code, r = jreq("/api/export", "POST", {"filename": "../../evil", "format": "wav"})
     check("文件名做路径净化", code == 200 and
-          os.path.dirname(r.get("result", {}).get("wav", "")) == os.path.join(HERE, "data", "exports"),
+          os.path.dirname(r.get("result", {}).get("wav", "")) == os.path.join(DATA_DIR, "exports"),
           r.get("result"))
 
     print("== 采样库 / 音源切换 ==")
@@ -449,7 +455,7 @@ def main():
     check("useSamples=true 能生成", code == 200 and r.get("ok"), r.get("error"))
     peaks = []
     for t in r.get("tracks", []):
-        p = os.path.join(HERE, "data", "tracks", t["file"])
+        p = os.path.join(DATA_DIR, "tracks", t["file"])
         if os.path.isfile(p):
             sys.path.insert(0, HERE)
             from engine import audio_io as _aio
@@ -559,7 +565,7 @@ def main():
     import numpy as np
     from engine import audio_io as _aio
     from engine import tune as _tune
-    yx, ysr = _aio.read_wav_file(os.path.join(HERE, "data", "tracks", tuned["file"]))
+    yx, ysr = _aio.read_wav_file(os.path.join(DATA_DIR, "tracks", tuned["file"]))
     mono = yx.mean(axis=1) if yx.ndim > 1 else yx
     seg2 = mono[int(1.25 * ysr):int(1.75 * ysr)]
     f2, _ap2 = _tune.detect_f0(seg2, ysr)
@@ -593,7 +599,7 @@ def main():
           ok and hs[0]["kind"] == "harmony:up3" and abs(hs[0]["gain"] - 0.6) < 1e-6
           and abs(hs[1]["pan"] - 0.7) < 1e-6, [(t.get("kind"), t.get("gain"), t.get("pan")) for t in hs])
     if ok:
-        hx, hsr = _aio.read_wav_file(os.path.join(HERE, "data", "tracks", hs[0]["file"]))
+        hx, hsr = _aio.read_wav_file(os.path.join(DATA_DIR, "tracks", hs[0]["file"]))
         hm = hx.mean(axis=1) if hx.ndim > 1 else hx
         seg3 = hm[int(0.3 * hsr):int(0.8 * hsr)]
         f3, _ap3 = _tune.detect_f0(seg3, hsr)
@@ -620,15 +626,83 @@ def main():
     code, r = jreq(f"/api/tracks/{victim['id']}", "DELETE")
     check("删除轨道", code == 200 and len(r["state"]["tracks"]) == before - 1)
     check("音频文件同时删除",
-          not os.path.isfile(os.path.join(HERE, "data", "tracks", victim["file"])))
+          not os.path.isfile(os.path.join(DATA_DIR, "tracks", victim["file"])))
     code, r = jreq("/api/reset", "POST")
     check("重置清空", r["state"]["tracks"] == [])
-    left = [f for f in os.listdir(os.path.join(HERE, "data", "tracks")) if f.endswith(".wav")]
+    left = [f for f in os.listdir(os.path.join(DATA_DIR, "tracks")) if f.endswith(".wav")]
     check("重置删除全部音频", not left, left)
 
     print(f"\n结果：{ok_n} 通过 / {fail_n} 失败")
     return 1 if fail_n else 0
 
 
+def _free_port() -> int:
+    import socket
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def start_isolated():
+    """起一个用完即弃的服务实例：独立端口 + 临时数据目录，真实 data\\ 完全不受影响。"""
+    global BASE, DATA_DIR
+    import subprocess
+
+    port = _free_port()
+    root = tempfile.mkdtemp(prefix="stemlab-apitest-")
+    DATA_DIR = os.path.join(root, "data")
+    env = dict(os.environ)
+    env.update({
+        "STEMLAB_PORT": str(port),
+        "STEMLAB_DATA": DATA_DIR,
+        "STEMLAB_NO_BROWSER": "1",
+        "PYTHONIOENCODING": "utf-8",
+    })
+    log_path = os.path.join(root, "server.log")
+    log = open(log_path, "wb")
+    proc = subprocess.Popen([sys.executable, os.path.join(HERE, "server.py")],
+                            cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT)
+    BASE = f"http://127.0.0.1:{port}"
+    print(f"== 隔离实例 {BASE}（数据：{DATA_DIR}）==")
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"测试服务启动失败，日志见 {log_path}")
+        try:
+            code, _ = jreq("/api/caps", timeout=5)
+            if code == 200:
+                return proc, root
+        except Exception:
+            pass
+        time.sleep(0.4)
+    proc.terminate()
+    raise RuntimeError(f"测试服务 90 秒没起来，日志见 {log_path}")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    arg = sys.argv[1] if len(sys.argv) > 1 else None
+    proc = None
+    if arg:
+        BASE = arg.rstrip("/")
+        print(f"⚠ 直连 {BASE}：本测试中的「重置 / 删除」会真的清空该实例的工程。")
+        print("  想保留现场请不带参数运行（会自动开隔离实例）。")
+        if not sys.stdin.isatty() and os.environ.get("STEMLAB_FORCE") != "1":
+            print("  非交互环境已中止；确认要跑请设 STEMLAB_FORCE=1。")
+            raise SystemExit(2)
+        rc = main()
+    else:
+        proc, _root = start_isolated()
+        try:
+            rc = main()
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=10)
+            except Exception:
+                pass
+            import shutil
+            shutil.rmtree(_root, ignore_errors=True)
+    sys.exit(rc)

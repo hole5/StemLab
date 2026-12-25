@@ -1447,7 +1447,7 @@ async function saveTag() {
 }
 
 /* ------------------------------------------------------------------ 抽屉 */
-const PANEL_TITLE = { separate: '快速分轨', arrange: 'AI 编曲', tune: '智能修音 / 和声', ai: 'AI 生成（ACE-Step）', export: '导出', fx: '效果器 FX', tags: '文件资料 · 标签与封面' };
+const PANEL_TITLE = { separate: '快速分轨', arrange: 'AI 编曲', tune: '智能修音 / 和声', ai: 'AI 生成（ACE-Step）', export: '导出', fx: '效果器 FX', tags: '文件资料 · 标签与封面', sponsor: '赞助支持' };
 
 function openDrawer(name) {
   $$('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
@@ -1645,6 +1645,16 @@ function bindUI() {
   $('#btnAI').addEventListener('click', () => openDrawer('ai'));
   $('#btnTune').addEventListener('click', () => openDrawer('tune'));
   $('#btnTags').addEventListener('click', () => openDrawer('tags'));
+
+  // 赞助面板：点二维码放大，Esc / 点空白关闭
+  $('#btnSponsor').addEventListener('click', () => openDrawer('sponsor'));
+  const qrModal = $('#qrModal');
+  const closeQr = () => qrModal.classList.remove('show');
+  $('#spQrCard').addEventListener('click', () => qrModal.classList.add('show'));
+  qrModal.addEventListener('click', closeQr);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && qrModal.classList.contains('show')) closeQr();
+  });
 
   // 文件资料面板
   $('#tagRows').addEventListener('click', (e) => {

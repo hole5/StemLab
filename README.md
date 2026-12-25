@@ -467,3 +467,18 @@ StemLab 已经内置了对接面板，**不需要改任何代码**：顶栏「AI
 - 第三方组件与各自许可义务：[NOTICE.md](NOTICE.md)。其中 `engine/tags.py` 因使用 GPL-2.0-or-later 的 mutagen，该文件单独以 GPL-2.0-or-later 提供，其余代码仍为 PolyForm Noncommercial。
 
 官方托管版（打开网页注册登录即用、按套餐计费、无需本地部署）正在筹备；自己部署对外收费需要「自托管商用授权」。
+
+---
+
+## 赞助 / Support
+
+StemLab 没有账号、没有广告、音频不出本机，也没有任何付费墙。它要是帮你省了时间，欢迎**自愿**赞助：
+
+<img src="docs/sponsor-wechat.png" alt="微信收款码" width="230">
+
+微信扫一扫 → 输入任意金额（¥1 也是支持）→ 备注里写一句你的 GitHub 名或想要的功能。
+
+- 收款方是个人微信账户（暢蔚），仅用于自愿赞助，不开发票、无法自动对账。
+- **赞助 ≠ 商用授权**：赞助不构成 PolyForm Noncommercial 之外的使用许可，不解锁功能、不承诺排期。商业用途请走 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。
+- 赞助完全不影响软件行为：程序里没有任何校验、没有联网回传，所有功能对所有人一致。
+

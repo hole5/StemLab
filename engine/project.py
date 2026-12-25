@@ -12,9 +12,11 @@ import uuid
 from . import fx as fxmod
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(BASE, "data")
+# STEMLAB_DATA 可以把整套工程数据指到别的目录（测试、多工程隔离都用它）
+DATA = os.environ.get("STEMLAB_DATA") or os.path.join(BASE, "data")
 TRACK_DIR = os.path.join(DATA, "tracks")
 EXPORT_DIR = os.path.join(DATA, "exports")
+BACKUP_DIR = os.path.join(DATA, "backups")
 STATE_PATH = os.path.join(DATA, "project.json")
 
 PALETTE = ["#7C5CFF", "#22D3EE", "#F472B6", "#34D399", "#FBBF24",
@@ -29,8 +31,32 @@ def _empty() -> dict:
 
 
 def ensure_dirs() -> None:
-    for d in (DATA, TRACK_DIR, EXPORT_DIR):
+    for d in (DATA, TRACK_DIR, EXPORT_DIR, BACKUP_DIR):
         os.makedirs(d, exist_ok=True)
+
+
+def snapshot(reason: str = "auto", keep: int = 12) -> str:
+    """把当前 project.json 存档一份到 data\\backups，删除/重置前调用，最多留 keep 份。"""
+    ensure_dirs()
+    if not os.path.isfile(STATE_PATH):
+        return ""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    name = f"{stamp}-{reason}.json"
+    dst = os.path.join(BACKUP_DIR, name)
+    try:
+        shutil.copy2(STATE_PATH, dst)
+    except OSError:
+        return ""
+    try:
+        olds = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".json"))
+        for f in olds[:-keep] if len(olds) > keep else []:
+            try:
+                os.remove(os.path.join(BACKUP_DIR, f))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return dst
 
 
 def load() -> dict:
@@ -174,6 +200,7 @@ def delete_track(state: dict, track_id: str, delete_file: bool = True) -> bool:
             (drop := tr) if tr["id"] == track_id else keep.append(tr)
         if drop is None:
             return False
+        snapshot("before-delete")
         state["tracks"] = keep
         save(state)
     if delete_file:
@@ -191,8 +218,10 @@ def find(state: dict, track_id: str) -> dict | None:
 
 
 def reset(state: dict) -> dict:
-    """清空工程：连 data\\tracks 里的孤儿音频一起删掉，回到干净状态。"""
+    """清空工程：连 data\\tracks 里的孤儿音频一起删掉，回到干净状态。删前先存档。"""
     with _lock:
+        if state.get("tracks"):
+            snapshot("before-reset")
         for tr in state.get("tracks", []):
             p = os.path.join(TRACK_DIR, tr["file"])
             if os.path.isfile(p):
