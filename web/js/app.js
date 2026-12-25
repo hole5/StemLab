@@ -560,8 +560,37 @@ async function runAce() {
 /* ------------------------------------------------------------------ 导出 */
 let endCurve = 'cos';
 let fixFmt = 'wav';
+let batchFmt = 'wav';
 
 const END_LS = 'stemlab.end';
+const RELEASE_LS = 'stemlab.release';
+let loudPresets = null;
+
+function loudPayload() {
+  const preset = $('#loudPreset').value;
+  return {
+    on: $('#loudOn').checked && preset !== 'off',
+    preset,
+    lufs: parseFloat($('#loudLufs').value || '-14'),
+    ceiling: parseFloat($('#loudCeil').value || '-1'),
+  };
+}
+
+function trimPayload() {
+  return { on: $('#trimOn').checked, head: 1.5, tail: 0.5 };
+}
+
+function tagPayloadForExport() {
+  if (!$('#expTagOn').checked) return { on: false };
+  const fields = {};
+  $$('[data-tag]').forEach((el) => {
+    const v = (el.value || '').trim();
+    if (v) fields[el.dataset.tag] = v;
+  });
+  const out = { on: true, fields };
+  if (tagCoverAction === 'set' && tagCoverData) out.coverB64 = tagCoverData;
+  return out;
+}
 
 function endPayload() {
   return {
@@ -575,7 +604,32 @@ function endPayload() {
 }
 
 function saveEndPrefs() {
-  try { localStorage.setItem(END_LS, JSON.stringify(endPayload())); } catch (e) { /* 隐私模式忽略 */ }
+  try {
+    localStorage.setItem(END_LS, JSON.stringify(endPayload()));
+    localStorage.setItem(RELEASE_LS, JSON.stringify({
+      loud: loudPayload(), trim: $('#trimOn').checked, tag: $('#expTagOn').checked,
+    }));
+  } catch (e) { /* 隐私模式忽略 */ }
+}
+
+function loadReleasePrefs() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(RELEASE_LS) || 'null'); } catch (e) { p = null; }
+  if (!p) return;
+  if (p.loud) {
+    if (p.loud.preset) $('#loudPreset').value = p.loud.preset;
+    if (isFinite(p.loud.lufs)) $('#loudLufs').value = p.loud.lufs;
+    if (isFinite(p.loud.ceiling)) $('#loudCeil').value = p.loud.ceiling;
+    $('#loudOn').checked = !!p.loud.on;
+  }
+  $('#trimOn').checked = !!p.trim;
+  $('#expTagOn').checked = !!p.tag;
+  syncLoudCustom();
+}
+
+function syncLoudCustom() {
+  const isCustom = $('#loudPreset').value === 'custom';
+  $('#loudCustomWrap').style.display = isCustom ? '' : 'none';
 }
 
 function loadEndPrefs() {
@@ -601,6 +655,9 @@ function exportPayload() {
     masterGain: parseFloat($('#masterVol').value || '1'),
     masterFx: S.master_fx,
     end: endPayload(),
+    loud: loudPayload(),
+    trim: trimPayload(),
+    tag: tagPayloadForExport(),
     tracks: S.tracks.map((t) => ({
       id: t.id, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, start: t.start, fx: t.fx,
     })),
@@ -620,11 +677,26 @@ async function runExport() {
     const endTxt = endInfo.applied
       ? `淡出 ${endInfo.fade_out} s · 淡入 ${endInfo.fade_in} s · 尾部静音 ${endInfo.tail} s · ${endInfo.curve === 'linear' ? '直线' : 'S 曲线'}`
       : '结尾未处理';
+    const loudInfo = (r.result && r.result.loud) || {};
+    const loudTxt = loudInfo.applied
+      ? `${loudInfo.before_lufs} → ${loudInfo.after_lufs} LUFS（${loudInfo.gain_db > 0 ? '+' : ''}${loudInfo.gain_db} dB，真峰值 ${loudInfo.after_tp_db} dBTP${loudInfo.limited ? '，已限幅' : ''}）`
+      : '未做响度归一';
+    const trimInfo = (r.result && r.result.trim) || {};
+    const trimTxt = trimInfo.applied
+      ? `裁掉头 ${trimInfo.cut_head} s / 尾 ${trimInfo.cut_tail} s`
+      : '头尾未裁';
+    const tagInfo = r.tag;
+    const tagTxt = !tagInfo ? '未写入' : (tagInfo.error && !tagInfo.written.length)
+      ? `写入失败：${esc(tagInfo.error)}`
+      : `已写入 ${tagInfo.written.join(' / ')}`;
     box.innerHTML = `
       <div class="result-item"><span>WAV 24bit</span><a href="${r.url}" download>下载</a></div>
       ${r.mp3_url ? `<div class="result-item"><span>MP3 320k</span><a href="${r.mp3_url}" download>下载</a></div>` : ''}
       ${r.result && r.result.mp3_error ? `<div class="result-item"><span>MP3</span><em>${esc(r.result.mp3_error)}</em></div>` : ''}
       <div class="result-item"><span>结尾</span><em>${esc(endTxt)}</em></div>
+      <div class="result-item"><span>响度</span><em>${esc(loudTxt)}</em></div>
+      <div class="result-item"><span>头尾</span><em>${esc(trimTxt)}</em></div>
+      <div class="result-item"><span>资料</span><em>${tagTxt}</em></div>
       <div class="result-item"><span>保存位置</span><code>${esc(r.dir)}</code></div>
       <div class="tryout">
         <audio id="expAudio" controls preload="none" src="${r.url}"></audio>
@@ -671,6 +743,62 @@ async function runExportStems() {
   }
 }
 
+/* ------------------------------------------------------------------ 结尾曲线 */
+function drawTailChart(canvas, curve, abrupt) {
+  if (!canvas || !curve || !curve.levels || !curve.levels.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300;
+  const h = canvas.clientHeight || 84;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const lv = curve.levels;
+  const top = 0.0;            // 0 dBFS
+  const bottom = -60.0;
+  const y = (db) => {
+    const v = Math.max(bottom, Math.min(top, db));
+    return 4 + (h - 10) * (1 - (v - bottom) / (top - bottom));
+  };
+  const x = (i) => 2 + (w - 4) * (i / Math.max(1, lv.length - 1));
+  // 网格
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = 1;
+  [-6, -18, -30, -42].forEach((db) => {
+    ctx.beginPath(); ctx.moveTo(0, y(db)); ctx.lineTo(w, y(db)); ctx.stroke();
+  });
+  // 电平折线 + 填充
+  const grad = ctx.createLinearGradient(0, 4, 0, h - 6);
+  grad.addColorStop(0, abrupt ? 'rgba(255,138,138,0.55)' : 'rgba(139,240,194,0.5)');
+  grad.addColorStop(1, 'rgba(120,120,255,0.02)');
+  ctx.beginPath();
+  ctx.moveTo(x(0), h - 2);
+  lv.forEach((db, i) => ctx.lineTo(x(i), y(db)));
+  ctx.lineTo(x(lv.length - 1), h - 2);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.beginPath();
+  lv.forEach((db, i) => (i ? ctx.lineTo(x(i), y(db)) : ctx.moveTo(x(i), y(db))));
+  ctx.strokeStyle = abrupt ? '#ff8a8a' : '#8ef0c2';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  // 刀口位置
+  if (abrupt && curve.cut !== null && curve.cut !== undefined && curve.cut_db > 6) {
+    const cx = x(curve.cut);
+    ctx.strokeStyle = 'rgba(255,138,138,0.9)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(cx, 2); ctx.lineTo(cx, h - 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ff8a8a';
+    ctx.font = '10px system-ui, sans-serif';
+    const label = `-${Math.round(curve.cut_db)} dB`;
+    const tx = Math.min(cx + 4, w - 42);
+    ctx.fillText(label, tx, 12);
+  }
+}
+
 /* ------------------------------------------------------------------ 发行前检查 */
 function dbCell(v) {
   return v === null || v === undefined || !isFinite(v) ? '—' : `${v} dB`;
@@ -700,9 +828,12 @@ async function runReleaseCheck() {
       <div class="rep-hd">${endOk ? '✓ 结尾可以直接发' : '✗ 结尾会被平台拒收'}
         <span class="rep-sub">${d.duration}s · ${d.tracks} 轨</span></div>
       <div class="rep-grid">${rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
+      ${d.tail_curve ? `<div class="tail-chart-wrap"><span class="tail-chart-lbl">最后 10 秒电平${endOk ? '' : '（红线=刀口位置）'}</span>
+        <canvas id="tailChart" class="tail-chart"></canvas></div>` : ''}
       ${d.fade_suggest > 0 ? `<div class="rep-fix">建议淡出 <b>${d.fade_suggest} s</b>
         <button class="btn small" id="btnUseFade">按建议设置</button></div>` : ''}
       ${d.issues.length ? `<ul class="rep-issues">${d.issues.map((i) => `<li class="${i.level}">${esc(i.text)}</li>`).join('')}</ul>` : '<p class="note">没有发现其他问题。</p>'}`;
+    if (d.tail_curve) drawTailChart($('#tailChart'), d.tail_curve, !endOk);
     const use = $('#btnUseFade');
     if (use) {
       use.addEventListener('click', () => {
@@ -750,6 +881,49 @@ async function runFadeFile() {
     toast('处理完成，直接上传新文件即可', 'ok');
   } catch (e) {
     box.innerHTML = `<p class="note">处理失败：${esc(e.message)}</p>`;
+  }
+}
+
+/* ------------------------------------------------------------------ 批量修文件夹 */
+let batchTimer = 0;
+
+async function runBatchFade() {
+  const dir = ($('#batchDir').value || '').trim().replace(/^"|"$/g, '');
+  const box = $('#batchReport');
+  if (!dir) { toast('把文件夹路径贴进来', 'err'); return; }
+  box.classList.add('show');
+  box.innerHTML = '<p class="note">正在排队…</p>';
+  try {
+    const r = await api.fadeFolder({
+      dir, format: batchFmt, end: endPayload(),
+      trim: { on: $('#batchTrim').checked, head: 1.5, tail: 0.5 },
+    });
+    const tick = async () => {
+      try {
+        const s = await api.job(r.job);
+        const j = s.job;
+        const pct = Math.round((j.done / Math.max(1, j.total)) * 100);
+        box.innerHTML = `
+          <div class="rep-hd">${j.state === 'done' ? '✓ 批量处理完成' : '处理中…'}
+            <span class="rep-sub">${j.done}/${j.total} · ${pct}%</span></div>
+          <div class="bar"><i style="width:${pct}%"></i></div>
+          <p class="note">${j.state === 'done' ? esc(j.out_dir) : '正在处理：' + esc(j.current || '')}</p>
+          ${j.errors.length ? `<ul class="rep-issues">${j.errors.slice(0, 8).map((e) => `<li class="warn">${esc(e)}</li>`).join('')}</ul>` : ''}
+          ${j.state === 'done' ? `<div class="row"><button class="btn small" id="btnOpenBatch">打开输出文件夹</button></div>` : ''}`;
+        const open = $('#btnOpenBatch');
+        if (open) {
+          open.addEventListener('click', () => api.openFolder(j.out_dir, true)
+            .catch((e) => toast(e.message, 'err')));
+        }
+        if (j.state !== 'done') batchTimer = setTimeout(tick, 1500);
+        else toast(`批量完成：${j.files.length} 个文件`, 'ok');
+      } catch (e) {
+        box.innerHTML = `<p class="note">查进度失败：${esc(e.message)}</p>`;
+      }
+    };
+    batchTimer = setTimeout(tick, 800);
+  } catch (e) {
+    box.innerHTML = `<p class="note">启动失败：${esc(e.message)}</p>`;
   }
 }
 
@@ -2006,6 +2180,23 @@ function bindUI() {
   $('#expStems').addEventListener('click', runExportStems);
   $('#relCheck').addEventListener('click', runReleaseCheck);
   $('#fixRun').addEventListener('click', runFadeFile);
+  $('#batchRun').addEventListener('click', runBatchFade);
+  $('#batchFmt').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    batchFmt = b.dataset.v;
+    $$('#batchFmt button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $('#loudPreset').addEventListener('change', () => {
+    const v = $('#loudPreset').value;
+    if (v !== 'off') $('#loudOn').checked = true;
+    syncLoudCustom();
+    saveEndPrefs();
+  });
+  ['#loudOn', '#loudLufs', '#loudCeil', '#trimOn', '#expTagOn'].forEach((sel) => {
+    $(sel).addEventListener('change', saveEndPrefs);
+  });
+  loadReleasePrefs();
   $('#fixFmt').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;

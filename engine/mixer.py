@@ -174,16 +174,26 @@ def _write_mp3_lameenc(wav_path: str, mp3_path: str, bitrate: str = "320k") -> b
 
 def export_mix(tracks: list[dict], out_dir: str, filename: str, fmt: str = "wav",
                master_gain: float = 1.0, master_fx: dict | None = None,
-               end: dict | None = None) -> dict:
+               end: dict | None = None, loud: dict | None = None,
+               trim: dict | None = None) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     mix = build_mix(tracks, master_gain=master_gain, master_fx=master_fx)
-    # 结尾处理：淡入 / 淡出 / 补静音（平台最常拒的就是“结尾一刀切”）
+    # 顺序：先裁头尾空白 → 再拉响度 → 最后做淡出与尾部静音（淡出必须压在所有增益之后）
+    trim_info = {"applied": False}
+    if trim and trim.get("on"):
+        mix, trim_info = release.trim_edges(
+            mix, PROJECT_SR,
+            head=float(trim.get("head", 1.5) or 0.0),
+            tail=float(trim.get("tail", 0.5) or 0.0))
+    loud_info = {"applied": False}
+    if loud and loud.get("on"):
+        mix, loud_info = release.make_loud(mix, PROJECT_SR, loud)
     mix, end_info = release.make_end(mix, PROJECT_SR, end)
     safe = "".join(c for c in filename if c not in r'\/:*?"<>|').strip() or "mixdown"
     wav_path = os.path.join(out_dir, f"{safe}.wav")
     write_wav(wav_path, mix, PROJECT_SR, 24)
     result = {"wav": wav_path, "mp3": None, "duration": round(mix.shape[0] / PROJECT_SR, 3),
-              "end": end_info}
+              "end": end_info, "loud": loud_info, "trim": trim_info}
     if fmt == "mp3":
         mp3_path = os.path.join(out_dir, f"{safe}.mp3")
         if export_mp3(wav_path, mp3_path):

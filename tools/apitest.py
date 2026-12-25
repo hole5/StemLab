@@ -516,6 +516,78 @@ def main():
     code, r = jreq("/api/fade_file", "POST", {"path": r"D:\__no_such_file__.wav"})
     check("不存在的文件给 404", code == 404, (code, r))
 
+    print("== 响度归一 / 头尾裁剪 / 结尾曲线 ==")
+    check("caps 带响度预设", isinstance((jreq("/api/caps")[1] or {}).get("loud"), dict) and
+          "stream" in jreq("/api/caps")[1]["loud"], None)
+
+    # 1 kHz 正弦，前 2 s / 后 1.6 s 静音，用来验证裁剪
+    _t2 = _sr * 10
+    _x2 = (0.25 * np.sin(2 * np.pi * 220 * np.arange(_t2) / _sr)).astype("float32")
+    _y2 = np.stack([_x2, _x2], 1)
+    _pad = np.concatenate([np.zeros((_sr * 2, 2), np.float32), _y2,
+                           np.zeros((int(_sr * 1.6), 2), np.float32)])
+    _tr, _tinfo = _rel.trim_edges(_pad, _sr)
+    check("引擎：头尾空白被裁掉", _tinfo["applied"] and _tinfo["cut_head"] > 1.5 and
+          _tinfo["cut_tail"] > 1.2, _tinfo)
+    check("引擎：裁剪后长度合理", abs(len(_tr) / _sr - 10.1) < 0.4, len(_tr) / _sr)
+    _quiet = (_y2 * 0.02).astype("float32")
+    _n, _linfo = _rel.normalize_loudness(_quiet, _sr, -14.0, -1.0)
+    check("引擎：响度往目标靠", _linfo["applied"] and _linfo["gain_db"] > 0, _linfo)
+    check("引擎：归一后真峰值不超上限", _linfo["after_tp_db"] <= -0.9, _linfo["after_tp_db"])
+    _n2, _linfo2 = _rel.normalize_loudness(_y2, _sr, -30.0, -1.0)
+    check("引擎：降低响度也会执行", _linfo2["gain_db"] < 0, _linfo2["gain_db"])
+    _c = _rel.tail_curve(_pad, _sr)
+    check("引擎：结尾曲线有点 + 找到刀口", len(_c["levels"]) == 200 and _c["cut"] is not None,
+          (len(_c["levels"]), _c["cut"], _c["cut_db"]))
+    check("引擎：曲线电平都在 -90..0", all(-90.0 <= v <= 0.0 for v in _c["levels"]))
+
+    code, r = jreq("/api/export", "POST", {
+        "filename": "apitest_release", "format": "wav", "masterGain": 1.0, "tracks": [],
+        "end": {"on": True, "auto": True, "tail": 0.3},
+        "loud": {"on": True, "preset": "stream"},
+        "trim": {"on": True, "head": 1.5, "tail": 0.5},
+        "tag": {"on": True, "fields": {"title": "apitest 标题", "artist": "apitest 艺术家"}}})
+    check("导出带响度/裁剪/资料 200", code == 200 and r.get("ok"), r.get("error"))
+    _ri = r.get("result") or {}
+    check("响度归一有实际增益", (_ri.get("loud") or {}).get("applied") and
+          abs((_ri["loud"].get("after_lufs") or 0) - (-14.0)) < 1.2, _ri.get("loud"))
+    check("裁剪信息回传", "trim" in _ri, _ri.get("trim"))
+    check("导出写入了资料", (r.get("tag") or {}).get("written"), r.get("tag"))
+    from engine import tags as _tags
+    _tp = _tags.read(_ri["wav"])["tags"]
+    check("导出文件里读得到标题", _tp.get("title") == "apitest 标题", _tp.get("title"))
+
+    print("== 批量修文件夹 ==")
+    _bt = os.path.join(TMP, "batch_src")
+    os.makedirs(_bt, exist_ok=True)
+    for _nm in ("a.wav", "b.wav"):
+        with open(_ri["wav"], "rb") as _f:
+            _raw = _f.read()
+        with open(os.path.join(_bt, _nm), "wb") as _f:
+            _f.write(_raw)
+    code, r = jreq("/api/fade_folder", "POST", {
+        "dir": _bt, "format": "wav",
+        "end": {"on": True, "auto": True, "tail": 0.3},
+        "trim": {"on": False}})
+    check("批量任务已创建", code == 200 and r.get("job") and r.get("total") == 2, r)
+    _jid = r.get("job")
+    _state = "running"
+    for _ in range(120):
+        _c2, _s = jreq("/api/job?id=" + _jid)
+        _state = (_s.get("job") or {}).get("state")
+        if _state != "running":
+            break
+        time.sleep(1)
+    check("批量任务跑完", _state == "done", _state)
+    _files = (_s.get("job") or {}).get("files") or []
+    check("批量产出 2 个文件", len(_files) == 2 and all(os.path.isfile(f["file"]) for f in _files),
+          [f["file"] for f in _files])
+    check("批量输出在 _已淡出 子目录", all("_已淡出" in f["file"] for f in _files))
+    code, r = jreq("/api/fade_folder", "POST", {"dir": r"D:\no_such_dir_xyz"})
+    check("批量：目录不存在给 404", code == 404, (code, r))
+    code, r = jreq("/api/job?id=job_nope")
+    check("批量：查不存在的任务给 404", code == 404, (code, r))
+
     print("== 采样库 / 音源切换 ==")
     code, r = jreq("/api/samples")
     check("samples 200", code == 200 and "samples" in r)
@@ -729,7 +801,10 @@ def start_isolated():
     import subprocess
 
     port = _free_port()
-    root = tempfile.mkdtemp(prefix="stemlab-apitest-")
+    # 临时目录放工程同盘，避免 C 盘爆满时系统临时目录写不下大 WAV
+    _base = os.environ.get("STEMLAB_TEST_ROOT") or os.path.join(TMP, "_run")
+    os.makedirs(_base, exist_ok=True)
+    root = tempfile.mkdtemp(prefix="run-", dir=_base)
     DATA_DIR = os.path.join(root, "data")
     env = dict(os.environ)
     env.update({
@@ -781,5 +856,8 @@ if __name__ == "__main__":
             except Exception:
                 pass
             import shutil
-            shutil.rmtree(_root, ignore_errors=True)
+            if os.environ.get("STEMLAB_KEEP_ROOT"):
+                print(f"临时目录已保留：{_root}")
+            else:
+                shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)

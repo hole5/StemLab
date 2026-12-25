@@ -36,6 +36,20 @@ WEB = os.path.join(BASE, "web")
 PORT = int(os.environ.get("STEMLAB_PORT", "8770"))
 HOST = "127.0.0.1"
 
+JOBS: dict[str, dict] = {}          # 后台任务（批量处理成品）进度
+JOBS_LOCK = threading.Lock()
+
+
+def _json_default(o):
+    """numpy 标量 / 路径等转成 JSON 原生类型，别让 np.bool_ 这种把整个响应打 500。"""
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    if isinstance(o, os.PathLike):
+        return os.fspath(o)
+    raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+
 
 def _fnum(v, default: float, lo: float | None = None, hi: float | None = None) -> float:
     """把请求里的任意值转成有限的 float；坏值/NaN 一律回落默认值（别让 500 冒到界面上）。"""
@@ -110,6 +124,7 @@ def caps() -> dict:
         "tune": tunemod.info(),
         "tags": {"fields": tags.FIELDS, "mutagen": tags.has_mutagen(),
                  "ext": sorted(tags.AUDIO_EXT)},
+        "loud": release_mod.LOUD_PRESETS,
         "root": BASE,
     })
     return out
@@ -165,7 +180,7 @@ class Api(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, obj, code: int = 200):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+        self._send(code, json.dumps(obj, ensure_ascii=False, default=_json_default).encode("utf-8"))
 
     def _err(self, msg: str, code: int = 400):
         self._json({"ok": False, "error": msg}, code)
@@ -235,6 +250,8 @@ class Api(BaseHTTPRequestHandler):
                 self._fx_ir(q)
             elif p == "/api/analyze":
                 self._analyze(q)
+            elif p == "/api/job":
+                self._job_status(q)
             elif p == "/favicon.ico":
                 self._send(204, b"", "image/x-icon")
             else:
@@ -277,6 +294,8 @@ class Api(BaseHTTPRequestHandler):
                 self._release_check(self._payload())
             elif p == "/api/fade_file":
                 self._fade_file(self._payload())
+            elif p == "/api/fade_folder":
+                self._fade_folder(self._payload())
             elif p == "/api/open":
                 self._open_folder(self._payload())
             elif p == "/api/reset":
@@ -669,8 +688,31 @@ class Api(BaseHTTPRequestHandler):
             master = 1.0
         master = max(0.0, min(2.0, master))
         res = mixer.export_mix(tracks, project.EXPORT_DIR, name, fmt, master,
-                               payload.get("masterFx"), payload.get("end"))
-        self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR,
+                               payload.get("masterFx"), payload.get("end"),
+                               payload.get("loud"), payload.get("trim"))
+        # 导出即带资料：把「文件资料」面板里当前填的标题/艺术家/封面写进文件
+        tag_info = None
+        tag_meta = payload.get("tag")
+        if isinstance(tag_meta, dict) and tag_meta.get("on"):
+            fields = {k: str(v) for k, v in (tag_meta.get("fields") or {}).items() if v}
+            cover = None
+            cpath = (tag_meta.get("cover") or "").strip()
+            if cpath and os.path.isfile(cpath):
+                try:
+                    with open(cpath, "rb") as f:
+                        cover = f.read()
+                except OSError:
+                    cover = None
+            tag_info = {"written": [], "error": None}
+            for p in [res.get("wav"), res.get("mp3")]:
+                if not p:
+                    continue
+                r = tags.write(p, fields, cover, "set" if cover else "keep")
+                if r.get("ok"):
+                    tag_info["written"].append(os.path.basename(p))
+                elif not tag_info["error"]:
+                    tag_info["error"] = r.get("error")
+        self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR, "tag": tag_info,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
 
@@ -694,6 +736,43 @@ class Api(BaseHTTPRequestHandler):
         info["tracks"] = len(tracks)
         self._json({"ok": True, "report": info})
 
+    def _process_faded_file(self, path: str, end_spec: dict | None, fmt: str = "wav",
+                            trim_spec: dict | None = None, suffix: str = "_已淡出",
+                            out_dir: str | None = None) -> dict:
+        """处理单个成品文件：裁空白（可选）→ 补淡出 → 落盘。给单文件接口和批量任务共用。"""
+        ext = os.path.splitext(path)[1].lower()
+        with open(path, "rb") as f:
+            data = f.read()
+        try:
+            x, sr = audio_io.read_wav_bytes(data)
+        except Exception:
+            x, sr = audio_io.decode_with_ffmpeg_bytes(data, ext=ext.lstrip("."))
+        if sr != audio_io.PROJECT_SR:
+            x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
+            sr = audio_io.PROJECT_SR
+        before = release_mod.analyze(x, sr)
+        trim_info = {"applied": False}
+        if trim_spec and trim_spec.get("on"):
+            x, trim_info = release_mod.trim_edges(
+                x, sr, head=float(trim_spec.get("head", 1.5) or 0.0),
+                tail=float(trim_spec.get("tail", 0.5) or 0.0))
+        out, end_info = release_mod.make_end(x, sr, end_spec or {
+            "on": True, "auto": True, "tail": 0.3})
+        after = release_mod.analyze(out, sr)
+        base = os.path.splitext(os.path.basename(path))[0]
+        safe = "".join(c for c in f"{base}{suffix}" if c not in r'\/:*?"<>|').strip() or "faded"
+        out_dir = out_dir or project.EXPORT_DIR
+        os.makedirs(out_dir, exist_ok=True)
+        wav_path = os.path.join(out_dir, f"{safe}.wav")
+        audio_io.write_wav(wav_path, out, sr, 24)
+        mp3_name = None
+        if fmt == "mp3":
+            mp3_path = os.path.join(out_dir, f"{safe}.mp3")
+            if mixer.export_mp3(wav_path, mp3_path):
+                mp3_name = os.path.basename(mp3_path)
+        return {"file": wav_path, "mp3": mp3_name, "end": end_info, "trim": trim_info,
+                "before": before, "after": after, "source": path}
+
     def _fade_file(self, payload: dict):
         """给“已经导出 / 已经从别处拿到”的成品文件补淡出，直接生成可上传的新文件。
 
@@ -707,40 +786,86 @@ class Api(BaseHTTPRequestHandler):
         if not os.path.isfile(path):
             self._err(f"文件不存在：{path}", 404)
             return
-        ext = os.path.splitext(path)[1].lower()
-        with open(path, "rb") as f:
-            data = f.read()
         try:
-            x, sr = audio_io.read_wav_bytes(data)
-        except Exception:
-            try:
-                x, sr = audio_io.decode_with_ffmpeg_bytes(data, ext=ext.lstrip("."))
-            except Exception as e:
-                self._err(f"读不了这个文件（WAV 解析和 ffmpeg 解码都失败）：{e}", 400)
-                return
-        if sr != audio_io.PROJECT_SR:
-            x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
-            sr = audio_io.PROJECT_SR
-        before = release_mod.analyze(x, sr)
-        out, end_info = release_mod.make_end(x, sr, payload.get("end") or {
-            "on": True, "auto": True, "tail": 0.3})
-        after = release_mod.analyze(out, sr)
-        base = os.path.splitext(os.path.basename(path))[0]
-        safe = "".join(c for c in f"{base}_已淡出" if c not in r'\/:*?"<>|').strip() or "faded"
-        out_dir = project.EXPORT_DIR
-        os.makedirs(out_dir, exist_ok=True)
-        wav_path = os.path.join(out_dir, f"{safe}.wav")
-        audio_io.write_wav(wav_path, out, sr, 24)
-        mp3_name = None
-        if str(payload.get("format")) == "mp3":
-            mp3_path = os.path.join(out_dir, f"{safe}.mp3")
-            if mixer.export_mp3(wav_path, mp3_path):
-                mp3_name = os.path.basename(mp3_path)
-        self._json({"ok": True, "dir": out_dir, "file": wav_path, "mp3": mp3_name,
+            r = self._process_faded_file(path, payload.get("end"),
+                                         str(payload.get("format") or "wav"),
+                                         payload.get("trim"))
+        except Exception as e:
+            self._err(f"读不了这个文件（WAV 解析和 ffmpeg 解码都失败）：{e}", 400)
+            return
+        wav_path = r["file"]
+        self._json({"ok": True, "dir": os.path.dirname(wav_path), "file": wav_path,
+                    "mp3": r["mp3"],
                     "url": "/exports/" + os.path.basename(wav_path),
-                    "mp3_url": ("/exports/" + mp3_name) if mp3_name else None,
-                    "end": end_info, "before": before, "after": after,
-                    "source": path})
+                    "mp3_url": ("/exports/" + r["mp3"]) if r["mp3"] else None,
+                    "end": r["end"], "trim": r["trim"],
+                    "before": r["before"], "after": r["after"],
+                    "source": r["source"]})
+
+    # ------------------------------------------------------------ 批量处理成品（后台任务）
+    def _fade_folder(self, payload: dict):
+        """给一个文件夹里的成品批量补淡出。只加淡出 / 裁空白，不动音量。"""
+        folder = (payload.get("dir") or "").strip('" ')
+        if not folder or not os.path.isdir(folder):
+            self._err(f"文件夹不存在：{folder}", 404)
+            return
+        exts = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aif", ".aiff"}
+        recursive = bool(payload.get("recursive"))
+        files = []
+        if recursive:
+            for root, _dirs, names in os.walk(folder):
+                for n in names:
+                    if os.path.splitext(n)[1].lower() in exts:
+                        files.append(os.path.join(root, n))
+        else:
+            for n in os.listdir(folder):
+                p = os.path.join(folder, n)
+                if os.path.isfile(p) and os.path.splitext(n)[1].lower() in exts:
+                    files.append(p)
+        files.sort()
+        if not files:
+            self._err("这个文件夹里没有可处理的音频文件", 400)
+            return
+        fmt = str(payload.get("format") or "wav")
+        end_spec = payload.get("end") or {"on": True, "auto": True, "tail": 0.3}
+        trim_spec = payload.get("trim") or {"on": False}
+        out_dir = os.path.join(folder, "_已淡出")
+        jid = project.new_id("job")
+        job = {"id": jid, "total": len(files), "done": 0, "current": "", "errors": [],
+               "files": [], "out_dir": out_dir, "state": "running"}
+        with JOBS_LOCK:
+            JOBS[jid] = job
+            for k in list(JOBS)[:-20]:          # 只留最近的任务记录
+                JOBS.pop(k, None)
+
+        def worker():
+            for p in files:
+                job["current"] = os.path.basename(p)
+                try:
+                    r = self._process_faded_file(p, end_spec, fmt, trim_spec,
+                                                 suffix="_已淡出", out_dir=out_dir)
+                    job["files"].append({"source": p, "file": r["file"],
+                                         "fade_out": (r["end"] or {}).get("fade_out"),
+                                         "cut": (r["trim"] or {}).get("applied", False)})
+                except Exception as e:          # 单个文件失败不影响整批
+                    job["errors"].append(f"{os.path.basename(p)}：{e}")
+                job["done"] += 1
+            job["state"] = "done"
+            job["current"] = ""
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._json({"ok": True, "job": jid, "total": len(files), "out_dir": out_dir})
+
+    def _job_status(self, q: dict):
+        jid = (q.get("id") or [""])[0]
+        with JOBS_LOCK:
+            job = JOBS.get(jid)
+            snap = dict(job) if job else None
+        if not snap:
+            self._err("任务不存在或已过期", 404)
+            return
+        snap["files"] = snap["files"][-50:]
+        self._json({"ok": True, "job": snap})
 
     def _export_stems(self, payload: dict):
         tracks = self._collect(payload)
@@ -784,7 +909,10 @@ class Api(BaseHTTPRequestHandler):
             inside = os.path.commonpath([target, root]) == root
         except ValueError:
             inside = False
-        if not inside:
+        # 批量处理成品时输出在用户自己的文件夹里（如 D:\Download\备份\_已淡出），
+        # 只有显式带 external=true 且确实是已存在的目录才放行；默认仍限工程目录。
+        external = bool(payload.get("external"))
+        if not inside and not (external and os.path.isdir(target)):
             self._err("只允许打开工程目录内的文件夹", 403)
             return
         if not os.path.isdir(target):

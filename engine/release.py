@@ -16,6 +16,15 @@ import numpy as np
 CLIP_LEVEL = 0.999          # 削顶判定阈值（样本绝对值）
 SILENCE_DB = -50.0          # 低于这个算静音
 
+# 各平台的响度目标（LUFS）。流媒体基本都按 -14 归一，Club / DJ 版可以更响。
+LOUD_PRESETS = {
+    "off": {"label": "不处理", "lufs": None, "ceiling": -1.0},
+    "stream": {"label": "抖音 / 网易云 / Spotify（-14 LUFS）", "lufs": -14.0, "ceiling": -1.0},
+    "apple": {"label": "Apple Music（-16 LUFS）", "lufs": -16.0, "ceiling": -1.0},
+    "club": {"label": "Club / DJ 版（-9 LUFS）", "lufs": -9.0, "ceiling": -0.8},
+    "custom": {"label": "自定义", "lufs": -14.0, "ceiling": -1.0},
+}
+
 
 def _db(x: float) -> float:
     return 20.0 * np.log10(max(float(x), 1e-9))
@@ -237,6 +246,7 @@ def analyze(y: np.ndarray, sr: int) -> dict:
         "end": end,
         "fade_suggest": fade,
         "issues": issues,
+        "tail_curve": tail_curve(y, sr),
     }
 
 
@@ -298,3 +308,134 @@ def make_end(y: np.ndarray, sr: int, spec: dict | None) -> tuple[np.ndarray, dic
     out = apply_end(y, sr, fade_in=fade_in, fade_out=fade_out, tail=tail, curve=curve)
     return out, {"applied": True, "fade_in": round(fade_in, 2), "fade_out": round(fade_out, 2),
                  "tail": round(tail, 2), "curve": curve}
+
+
+# ---------------------------------------------------------------- 头尾静音裁剪
+def trim_edges(y: np.ndarray, sr: int, head: float = 1.5, tail: float = 0.5,
+               keep: float = 0.06, threshold_db: float = SILENCE_DB) -> tuple[np.ndarray, dict]:
+    """裁掉开头的长空白和结尾的多余空白。
+
+    head/tail 是“超过多久才值得裁”的门限；keep 是裁剪后保留的呼吸量。
+    只裁静音，不会动到音乐本身。
+    """
+    m = np.abs(_mono(y))
+    if m.size == 0:
+        return y, {"applied": False}
+    thr = 10 ** (threshold_db / 20)
+    nz = np.flatnonzero(m > thr)
+    if nz.size == 0:
+        return y, {"applied": False, "reason": "整段都是静音"}
+    first = int(nz[0])
+    last = int(nz[-1]) + 1
+    head_sec = first / float(sr)
+    tail_sec = (m.size - last) / float(sr)
+    a = 0
+    b = m.size
+    if head >= 0 and head_sec > head:
+        a = max(0, first - int(sr * keep))
+    if tail >= 0 and tail_sec > tail:
+        b = min(m.size, last + int(sr * keep))
+    if a == 0 and b == m.size:
+        return y, {"applied": False, "head": round(head_sec, 2), "tail": round(tail_sec, 2)}
+    out = np.array(y[a:b], copy=True)
+    return out, {"applied": True, "head": round(head_sec, 2), "tail": round(tail_sec, 2),
+                 "cut_head": round(a / float(sr), 2),
+                 "cut_tail": round((m.size - b) / float(sr), 2)}
+
+
+# ---------------------------------------------------------------- 响度归一
+def normalize_loudness(y: np.ndarray, sr: int, target_lufs: float = -14.0,
+                       ceiling_db: float = -1.0) -> tuple[np.ndarray, dict]:
+    """把整体响度拉到目标 LUFS，再用前瞻限幅守住真峰值上限。
+
+    只做整体增益 + 末端限幅，不压缩动态，听感上就是“整体音量调一下”。
+    """
+    from . import fx as fxmod
+
+    before_lufs = lufs(y, sr)
+    before_tp = true_peak(y)
+    if before_lufs == float("-inf"):
+        return y, {"applied": False, "reason": "整段太安静，没法测响度"}
+    gain_db = float(target_lufs) - before_lufs
+    # 真峰值也不能顶穿，宁可少提一点
+    tp_after = before_tp * (10 ** (gain_db / 20.0))
+    ceil_lin = 10 ** (ceiling_db / 20.0)
+    if tp_after > ceil_lin and before_tp > 0:
+        gain_db = min(gain_db, _db(ceil_lin / before_tp))
+    gain_db = max(-24.0, min(24.0, gain_db))
+    out = np.array(y, dtype=np.float32, copy=True)
+    out *= float(10 ** (gain_db / 20.0))
+    limited = False
+    if true_peak(out) > ceil_lin:
+        out = fxmod.limit(out, sr, ceiling_db, 120.0)
+        limited = True
+    after_lufs = lufs(out, sr)
+    after_tp = true_peak(out)
+    return out, {
+        "applied": bool(abs(gain_db) >= 0.1),
+        "gain_db": round(gain_db, 1),
+        "target_lufs": round(float(target_lufs), 1),
+        "before_lufs": round(before_lufs, 1),
+        "after_lufs": round(after_lufs, 1) if after_lufs != float("-inf") else None,
+        "before_tp_db": round(_db(before_tp), 1),
+        "after_tp_db": round(_db(after_tp), 1),
+        "ceiling_db": round(float(ceiling_db), 1),
+        "limited": bool(limited),
+    }
+
+
+def make_loud(y: np.ndarray, sr: int, spec: dict | None) -> tuple[np.ndarray, dict]:
+    """按前端配置做响度归一；spec 里的 preset 决定目标值。"""
+    spec = spec or {}
+    if not spec.get("on"):
+        return y, {"applied": False}
+    preset = str(spec.get("preset") or "stream")
+    cfg = LOUD_PRESETS.get(preset, LOUD_PRESETS["stream"])
+    target = cfg["lufs"]
+    if target is None:
+        return y, {"applied": False}
+    if preset == "custom":
+        try:
+            target = float(spec.get("lufs", -14.0))
+        except (TypeError, ValueError):
+            target = -14.0
+        target = max(-30.0, min(-4.0, target))
+    try:
+        ceiling = float(spec.get("ceiling", cfg["ceiling"]))
+    except (TypeError, ValueError):
+        ceiling = cfg["ceiling"]
+    ceiling = max(-3.0, min(0.0, ceiling))
+    return normalize_loudness(y, sr, target, ceiling)
+
+
+# ---------------------------------------------------------------- 结尾曲线（给界面画图）
+def tail_curve(y: np.ndarray, sr: int, seconds: float = 10.0, step: float = 0.05) -> dict:
+    """最后 N 秒的短时电平（dBFS），给前端把“刀口”画出来。"""
+    m = _mono(y)
+    w = max(1, int(sr * step))
+    n_win = int(seconds / step)
+    if m.size == 0:
+        return {"step": step, "levels": [], "duration": 0.0, "cut": None}
+    thr = 10 ** (SILENCE_DB / 20)
+    nz = np.flatnonzero(np.abs(m) > thr)
+    end = int(nz[-1]) + 1 if nz.size else m.size
+    levels = []
+    for k in range(n_win):                  # 从数组末尾往前量，末尾的静音也会被画出来
+        hi_i = m.size - k * w
+        lo_i = max(0, hi_i - w)
+        if hi_i <= 0:
+            levels.append(-120.0)
+            continue
+        levels.append(max(-90.0, round(float(_db(_rms(m[lo_i:hi_i]))), 1)))
+    levels.reverse()                        # 时间正序，最后一格是结尾
+    # 找刀口所在格：相邻两格里落差最大的那一处
+    cut = None
+    best = 0.0
+    for i in range(1, len(levels)):
+        d = levels[i] - levels[i - 1]
+        if -d > best:
+            best = -d
+            cut = i
+    return {"step": step, "levels": levels, "duration": round(m.size / float(sr), 2),
+            "cut": cut, "cut_db": round(best, 1) if best else 0.0,
+            "trailing": round((m.size - end) / float(sr), 2)}

@@ -324,6 +324,30 @@
       <button class="btn wide" id="relCheck">发行前检查 · 结尾 / 峰值 / 响度</button>
       <div class="report" id="relReport"></div>
 
+      <div class="end-box">
+        <div class="end-hd"><b>响度与裁剪</b></div>
+        <div class="end-grid">
+          <label class="mini wide"><span>响度目标</span>
+            <select id="loudPreset">
+              <option value="off">不处理</option>
+              <option value="stream" selected>抖音 / 网易云 / Spotify · -14 LUFS</option>
+              <option value="apple">Apple Music · -16 LUFS</option>
+              <option value="club">Club / DJ 版 · -9 LUFS</option>
+              <option value="custom">自定义…</option>
+            </select>
+          </label>
+          <label class="mini" id="loudCustomWrap" style="display:none"><span>目标 LUFS</span>
+            <input id="loudLufs" type="number" min="-30" max="-4" step="0.5" value="-14">
+          </label>
+          <label class="mini"><span>真峰值上限 (dBTP)</span>
+            <input id="loudCeil" type="number" min="-3" max="0" step="0.1" value="-1">
+          </label>
+        </div>
+        <label class="chk" style="margin-top:9px"><input type="checkbox" id="loudOn"> 导出时把响度拉到目标（只改整体音量，压住真峰值，不压动态）</label>
+        <label class="chk"><input type="checkbox" id="trimOn"> 自动裁掉开头 &gt; 1.5 s / 结尾 &gt; 0.5 s 的空白</label>
+        <label class="chk"><input type="checkbox" id="expTagOn"> 导出时把「文件资料」里的标题/艺术家/封面写进文件</label>
+      </div>
+
       <div class="fix-box">
         <div class="end-hd"><b>修已导出的成品</b><span class="mini-hint">平台已经拒了？不用回工程重导</span></div>
         <input id="fixPath" class="tag-dir" placeholder="成品文件路径，如 D:\Download\备份\别把晚安说成再见\别把晚安说成再见.wav" spellcheck="false">
@@ -337,6 +361,23 @@
           <div class="mini"><span>&nbsp;</span><button class="btn small" id="fixRun">按上面设置补淡出</button></div>
         </div>
         <div class="report" id="fixReport"></div>
+      </div>
+
+      <div class="fix-box">
+        <div class="end-hd"><b>批量修一个文件夹</b><span class="mini-hint">只补淡出 + 裁空白，不动音量</span></div>
+        <input id="batchDir" class="tag-dir" placeholder="文件夹路径，如 D:\Download\备份" spellcheck="false">
+        <div class="end-grid" style="margin-top:8px">
+          <div class="mini"><span>输出格式</span>
+            <div class="seg tiny" id="batchFmt">
+              <button data-v="wav" class="on">WAV</button>
+              <button data-v="mp3">WAV+MP3</button>
+            </div>
+          </div>
+          <div class="mini"><span>&nbsp;</span><button class="btn small" id="batchRun">开始批量处理</button></div>
+        </div>
+        <label class="chk" style="margin-top:6px"><input type="checkbox" id="batchTrim"> 同时裁掉头尾空白</label>
+        <p class="note">结果写到该文件夹下的 <code>_已淡出\</code> 子目录，原文件不动。</p>
+        <div class="report" id="batchReport"></div>
       </div>
 
       <div class="result" id="expResult"></div>
