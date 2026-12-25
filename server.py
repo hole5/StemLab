@@ -1277,6 +1277,16 @@ def main():
     print("  关闭本窗口即停止服务")
     print("=" * 58)
     threading.Timer(0.9, lambda: None if os.environ.get("STEMLAB_NO_BROWSER") else webbrowser.open(url)).start()
+
+    def _warm():
+        # 后台先把乐器 sfz 解析一遍：10 个库首次解析要几秒，别让第一个页面白等
+        try:
+            _caps_slow()
+            instruments.list_all()
+        except Exception:
+            pass
+    threading.Thread(target=_warm, daemon=True).start()
+
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
