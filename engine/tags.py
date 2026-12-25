@@ -216,6 +216,51 @@ def _read_vorbis(path) -> tuple[dict, bytes | None, dict]:
     return out, data, {}
 
 
+def _read_ape(path: str) -> tuple[dict, bytes | None]:
+    """读 APEv2 标签（Mp3tag / foobar 常给无损或 mp3 写这个，ID3 是空的）。
+
+    Mp3tag 里看得见、本项目看不见，多半就是这种情况。
+    """
+    try:
+        from mutagen.apev2 import APEv2
+
+        a = APEv2(path)
+        if not a:
+            return {}, None
+    except Exception:
+        return {}, None
+    low = {str(k).lower(): v for k, v in a.items()}
+
+    def pick(*keys):
+        for k in keys:
+            if k in low:
+                return _tag_strings(str(low[k]))
+        return ""
+
+    out = {
+        "title": pick("title"),
+        "artist": pick("artist"),
+        "album": pick("album"),
+        "albumartist": pick("album artist", "albumartist"),
+        "composer": pick("composer"),
+        "year": pick("year", "date"),
+        "track": pick("track", "tracknumber"),
+        "disc": pick("disc", "discnumber"),
+        "genre": pick("genre"),
+        "comment": pick("comment"),
+    }
+    cover = None
+    for k, v in a.items():
+        if str(k).lower().startswith("cover art"):
+            try:
+                cover = bytes(v.value)
+            except Exception:
+                cover = None
+            if cover:
+                break
+    return {k: v for k, v in out.items() if v}, cover
+
+
 def _tech(path: str) -> dict:
     """技术信息：格式、编码、比特率、采样率、时长。"""
     ext = os.path.splitext(path)[1].lower()
@@ -344,6 +389,14 @@ def read(path: str) -> dict:
             if info_tags:
                 out["tags"].update({k: v for k, v in info_tags.items() if k in out["tags"]})
                 out["tech"]["info_chunk"] = True
+        # 还是没有？再试 APEv2（Mp3tag 常把资料写在这里，而 ID3 是空的）
+        if not any(out["tags"].values()):
+            ape_tags, ape_cover = _read_ape(path)
+            if ape_tags:
+                out["tags"].update({k: v for k, v in ape_tags.items() if k in out["tags"]})
+                out["tech"]["ape"] = True
+            if ape_cover and not cover_data:
+                cover_data = ape_cover
         if cover_data:
             w, h = image_size(cover_data) or (0, 0)
             out["cover"] = {"mime": image_mime(cover_data), "size": len(cover_data),
@@ -366,10 +419,12 @@ def read_cover_raw(path: str) -> tuple[bytes, str] | None:
         if ext in (".mp3", ".wav", ".aiff", ".aif"):
             _f, tag, _container = _id3_tag_for(path)
             if tag is None:
-                return None
+                _t, ape = _read_ape(path)
+                return (ape, image_mime(ape)) if ape else None
             apics = [t for t in tag.values() if t.FrameID == "APIC"]
             if not apics:
-                return None
+                _t, ape = _read_ape(path)
+                return (ape, image_mime(ape)) if ape else None
             apics.sort(key=lambda t: 0 if getattr(t, "type", 0) == 3 else 1)
             a = apics[0]
             return a.data, (getattr(a, "mime", None) or image_mime(a.data))

@@ -1,5 +1,7 @@
 # StemLab · 本地多轨编曲工作台
 
+作者：**小烧**（GitHub [@hole5](https://github.com/hole5)）
+
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-6f5bd6)](LICENSE)
 [![Commercial](https://img.shields.io/badge/commercial-license%20required-e8a33d)](COMMERCIAL-LICENSE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)

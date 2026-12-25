@@ -1,6 +1,6 @@
 # Third-Party Notices · 第三方组件与许可
 
-本仓库 **只包含原创源码**（Python 服务端 + 原生 ES Module 前端）。
+本仓库 **只包含原创源码**（Python 服务端 + 原生 ES Module 前端，作者：小烧 / hole5）。
 下列组件体积大或涉及各自许可，**不随仓库分发**，由 `start.bat`、`tools\fetch_instruments.py`、`tools\install-demucs.bat` 在运行时下载/安装。
 
 | 组件 | 用途 | 许可证 | 获取方式 |

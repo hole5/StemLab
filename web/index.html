@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="author" content="小烧">
+<meta name="description" content="StemLab · 本地多轨编曲工作台 by 小烧">
 <title>StemLab · 多轨编曲工作台</title>
 <link rel="stylesheet" href="/css/app.css">
 </head>
@@ -20,7 +22,7 @@
     </div>
     <div class="brand-txt">
       <strong>StemLab</strong>
-      <span>LOCAL STUDIO</span>
+      <span>LOCAL STUDIO · 小烧</span>
     </div>
   </div>
 
@@ -311,6 +313,12 @@
         <button class="btn small" id="tagScan">扫描</button>
       </div>
 
+      <div class="tag-src tag-from">
+        <span class="tf-lbl">从源文件补资料</span>
+        <input id="tagFromPath" class="tag-dir" placeholder="原文件路径，如 D:\Download\备份\歌名\歌名.wav" spellcheck="false">
+        <button class="btn small" id="tagFromRead" title="把这个文件的标签/封面读出来填进左边表单，再点保存写进选中的轨">读入</button>
+      </div>
+
       <div class="tag-cols">
         <div class="tag-form">
           <div class="tag-head" id="tagSelInfo">未选择文件</div>
@@ -385,7 +393,7 @@
         <div class="sp-tier"><b>¥99</b><span>一块显卡的一角</span></div>
       </div>
 
-      <p class="note" id="spWho">收款方是个人微信账户（暢蔚），仅用于自愿赞助，不开发票。</p>
+      <p class="note" id="spWho">作者：小烧（GitHub <code>hole5</code>）· 收款方为个人微信账户（暢蔚），仅用于自愿赞助，不开发票。</p>
 
       <div class="sp-fine">
         <b>赞助 ≠ 商用授权。</b>赞助只是表达支持，不构成 PolyForm Noncommercial 1.0.0 之外的使用许可，也不解锁额外功能、不优先排期。要把 StemLab 用于商业用途，请按项目里的 <code>COMMERCIAL-LICENSE.md</code> 申请书面授权（GitHub: <code>hole5/StemLab</code>）。

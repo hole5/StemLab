@@ -835,3 +835,11 @@ input[type="range"]#zoom::-webkit-slider-thumb {
   .sp-tier { display: flex; align-items: baseline; gap: 8px; text-align: left; padding: 8px 11px; }
   .sp-tier b { font-size: 14px; min-width: 52px; }
 }
+
+
+/* 从源文件补资料 一行 */
+.tag-from { margin-top: -6px; }
+.tag-from .tf-lbl {
+  flex: 0 0 auto; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--muted-2); font-weight: 650; white-space: nowrap;
+}

@@ -292,6 +292,29 @@ def main():
         check("WAV 的 RIFF INFO 也能读到", code == 200 and got.get("title") == "INFO 标题"
               and got.get("artist") == "录音软件" and got.get("genre") == "Folk", got)
 
+        # Mp3tag 常把资料写进 APEv2（ID3 是空的），这种文件必须也能看到
+        ape_wav = os.path.join(TMP, "ape_only.wav")
+        make_wav(ape_wav, 0.6)
+        try:
+            from mutagen.apev2 import APEv2
+
+            a = APEv2()
+            a["Title"] = "APE 标题"
+            a["Artist"] = "APE 艺术家"
+            a["Year"] = "2026"
+            a.save(ape_wav)
+            code, ar = jreq("/api/tag?path=" + urllib.parse.quote(ape_wav))
+            at = (ar.get("info") or {}).get("tags") or {}
+            check("APEv2 标签也能读到", code == 200 and at.get("title") == "APE 标题"
+                  and at.get("artist") == "APE 艺术家", at)
+        except ImportError:
+            check("APEv2（缺 mutagen，跳过）", True)
+
+        # 「从源文件补资料」走的就是这个接口：任意路径的可读文件
+        code, anyp = jreq("/api/tag?path=" + urllib.parse.quote(src))
+        at2 = (anyp.get("info") or {}).get("tags") or {}
+        check("按任意路径读资料（补资料用）", code == 200 and at2.get("title") == "带过来的标题", at2)
+
     print("== 极短音频分轨（中值窗口自适应）==")
     code, r = jreq("/api/separate", "POST", {"trackId": short_id, "engine": "dsp"})
     check("0.6s 音频分轨不崩", code == 200 and r.get("ok"), r)

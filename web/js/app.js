@@ -1277,7 +1277,7 @@ function fillTagForm() {
       readLine.textContent = got.length
         ? `已从文件读到 ${got.length} 项（${src}）：${got.map((k) => TAG_LABEL[k]).join(' · ')}` +
           (f.cover ? ` · 封面 ${f.cover.width}×${f.cover.height}` : '')
-        : (f.ok ? '这个文件里原本没有标签，填好点「保存到选中文件」就会写进文件'
+        : (f.ok ? '这个文件里原本没有标签（旧版本导入的轨、分轨 / 编曲 / 修音生成的轨都是空的）：可以把原文件路径贴到上面「从源文件补资料」读进来，或直接填好点「保存到选中文件」'
           : `读取失败：${f.error || '未知原因'}`);
     } else {
       const withTags = list.filter((f) => TAG_FIELDS.some((k) => (f.tags || {})[k])).length;
@@ -1338,6 +1338,8 @@ async function loadTagList() {
   const my = (tagReq += 1);
   const foot = $('#tagFoot');
   if (foot) foot.textContent = '读取中…';
+  const resBox = $('#tagResult');
+  if (resBox) { resBox.className = 'result'; resBox.textContent = ''; }
   try {
     const q = { source: tagSource };
     if (tagSource === 'dir') {
@@ -1696,6 +1698,68 @@ function bindUI() {
   });
   $('#tagSave').addEventListener('click', saveTag);
   $('#tagReload').addEventListener('click', () => loadTagList());
+
+  // 从源文件补资料：读另一个音频文件的标签+封面，填进表单（随后点保存写进选中的轨）
+  const fromRun = async () => {
+    const list = tagSelList();
+    if (!list.length) { toast('先在右边选一条要补资料的轨/文件', 'err'); return; }
+    const src = ($('#tagFromPath').value || '').trim();
+    if (!src) { $('#tagFromPath').focus(); toast('填上原文件路径', 'err'); return; }
+    const btn = $('#tagFromRead');
+    btn.disabled = true;
+    btn.textContent = '读入中…';
+    try {
+      const r = await api.tagRead({ path: src });
+      const info = r.info || {};
+      if (!info.ok) throw new Error(info.error || '读不出来');
+      const got = TAG_FIELDS.filter((k) => (info.tags || {})[k]);
+      if (!got.length && !info.cover) throw new Error('这个文件里也没有标签和封面');
+      let n = 0;
+      for (const k of TAG_FIELDS) {
+        const el = document.getElementById('tg_' + k);
+        if (!el) continue;
+        const v = (info.tags || {})[k] || '';
+        if (!v) continue;
+        el.value = v;
+        el.classList.remove('multi');
+        tagDirty.add(k);
+        n += 1;
+      }
+      if (info.cover) {
+        const url = api.tagCoverUrl({ path: src });
+        tagCoverPreview = url;
+        tagCoverAction = 'set';
+        try {
+          const resp = await fetch(url);
+          const blob = await resp.blob();
+          tagCoverData = await new Promise((res, rej) => {
+            const fr = new FileReader();
+            fr.onload = () => res(String(fr.result).split(',')[1] || '');
+            fr.onerror = rej;
+            fr.readAsDataURL(blob);
+          });
+        } catch {
+          tagCoverData = '';
+        }
+      }
+      renderTagCover();
+      const box = $('#tagResult');
+      box.className = 'result show ok';
+      box.textContent = `已从「${info.name}」读入 ${n} 项` +
+        (info.cover ? ` + 封面 ${info.cover.width}×${info.cover.height}` : '') +
+        `，点「保存到选中文件」写进 ${list.length} 个文件`;
+      toast(`已读入 ${n} 项${info.cover ? ' + 封面' : ''}`, 'ok');
+    } catch (e) {
+      toast('读入失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '读入';
+    }
+  };
+  $('#tagFromRead').addEventListener('click', fromRun);
+  $('#tagFromPath').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); fromRun(); }
+  });
   $('#tagCoverPick').addEventListener('click', () => $('#tagCoverFile').click());
   $('#tagCoverFile').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];

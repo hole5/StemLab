@@ -1,6 +1,6 @@
 # Commercial Licensing · 商业授权
 
-StemLab 采用 **PolyForm Noncommercial License 1.0.0**（见 [LICENSE](LICENSE)）：
+StemLab（作者：**小烧**，GitHub [@hole5](https://github.com/hole5)）采用 **PolyForm Noncommercial License 1.0.0**（见 [LICENSE](LICENSE)）：
 **个人、学习、研究、公益/教育机构可以免费使用、修改、分发；任何商业用途都需要另行取得书面授权。**
 
 This project is source-available under the PolyForm Noncommercial License 1.0.0.
