@@ -1,59 +1,111 @@
 # StemLab · 本地多轨编曲工作台
 
-作者：**小烧**（GitHub [@hole5](https://github.com/hole5)）
+作者：**小烧**（GitHub [@hole5](https://github.com/hole5)）· Windows / macOS / Linux · Python 3.10+
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-6f5bd6)](LICENSE)
 [![Commercial](https://img.shields.io/badge/commercial-license%20required-e8a33d)](COMMERCIAL-LICENSE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
+[![Local only](https://img.shields.io/badge/audio-stays%20on%20your%20machine-2ea44f)](#为什么强调本地)
 
-一款跑在你自己电脑上的多轨音频工作台：导入一首歌 → 分成人声/鼓/贝斯/其他 → 一键补上鼓组、贝斯、
-和弦铺底、琶音 → 每轨单独调音量、声像、静音/独奏 → 导出混音或分轨。
+**把一首做完的歌 —— AI 生成的也行 —— 变成能上架、还能打分轨的专业工程。**
 
-**全部计算在本机完成**，音频不经过任何服务器；服务只监听 `127.0.0.1`。
+导入 → 一键分轨 → 补鼓/贝斯/和弦 → 每轨混音 → 成品处理（先试听通过再导出）→ WAV / MP3 + 分轨。
+全程在你自己的电脑上算，服务只监听 `127.0.0.1`，音频不上传、没有账号、没有时长限制。
 
-> **授权**：个人 / 学习 / 研究 / 公益免费；**任何商业用途（含部署成收费网站、为客户做歌、内部生产、嵌入产品）都需要书面授权** —
-> 见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。官方托管版（登录网页即用）正在筹备。
-
-界面：
+> **授权**：个人 / 学习 / 研究 / 公益免费；**任何商业用途（含部署成收费网站、为客户做歌、公司内部生产、嵌入产品）都需要书面授权**
+> —— 见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。官方托管版（登录网页即用、按套餐计费）正在筹备。
 
 ![主界面](docs/screenshot-main.png)
 
+---
+
+## 它到底解决什么问题
+
+AI 写歌（Suno、Udio、ACE-Step…）最容易卡在三个地方，StemLab 就是冲这三件事做的：
+
+1. **成品只有一坨立体声**，想改鼓、想换贝斯、想把人声推前一点都做不到。
+   → 一键分成人声 / 鼓 / 贝斯 / 其他，再按需补上新的鼓组、贝斯、和弦铺底、琶音（真采样音源，不是 MIDI 音色）。
+2. **平台审核最常拒的两条**：结尾「有明显截断感」、响度不达标。
+   → 「成品处理」页先把头尾、响度、结尾淡出真渲染一遍，用**同一位置 A/B 试听**确认，满意了再导出（试听和导出是同一套算法）。
+3. **上传后文件成了一堆裸音频**，标题、艺术家、封面全丢。
+   → 导入时就把标签读进工程，导出时再写回 WAV / MP3，工程轨名字直接取标签标题。
+
+## 核心功能
+
+| 模块 | 做什么 | 关键点 |
+| --- | --- | --- |
+| **导入** | WAV / MP3 / FLAC / M4A / Ogg / AIFF | 原文件交服务端 ffmpeg 解码，**标题·艺术家·专辑·流派·注释·封面一起进工程**；无后缀时按文件头识别格式；统一 24bit / 48k |
+| **分轨** | 快速分轨（DSP 中/侧 + 谐波）与高质量分轨（Demucs `htdemucs`） | 自动探测显卡：CUDA 可用就走 GPU，显存 < 6 GB 自动把 segment 降到 4；面板底部直接显示检测到的显卡与 torch 版本 |
+| **编曲** | 按 BPM、调性、和弦走向生成鼓组 / 贝斯 / 和弦铺底 / 琶音 | 真采样音源库（SFZ，多力度分层 + 轮转），35% humanize，生成的是普通音轨，可继续调音量、声像、裁剪 |
+| **混音** | 时间线 + 混音台 | 每轨音量 / 声像 / 静音独奏 / 起始位置；四段 EQ、压缩、饱和、延迟、混响（可实时试听，也随导出生效） |
+| **修音 / 和声** | 音高检测 + 网格吸附；自动叠三度 / 五度和声 | 内置，不需要装任何插件 |
+| **成品处理** | 头尾裁剪 → 响度归一 → 结尾淡出 | **先试听再导出**：真渲染「原声 / 处理后」两份 24bit 文件做同位置 A/B，并给出时长、响度、真峰值、结尾判定、最后 10 秒电平曲线 |
+| **发行前检查** | 削顶、真峰值、响度、头尾静音、直流偏移、结尾截断 | 一次扫描给结论 + 建议值，一键套用 |
+| **导出** | 24bit WAV / 320k MP3（内置 lameenc 编码器），混音或逐轨分轨 | 标签一起写进文件；另带「修已导出的成品」「批量补淡出」两个补救工具 |
+
+## 30 秒跑起来
+
+```bat
+git clone https://github.com/hole5/StemLab.git
+cd StemLab
+start.bat
+```
+
+`start.bat` 会自动装 numpy / lameenc / mutagen 并把内置 ffmpeg 下到 `bin\`，然后打开 `http://127.0.0.1:8770/`。
+不想用脚本：`pip install -r requirements.txt && python server.py`。关闭窗口即停止服务。
+
+## 界面
+
 ![AI 编曲面板](docs/screenshot-arrange.png)
-
-![母带人味链：磁带 / 噪声床 / 漂移](docs/screenshot-humanize.png)
-
 ![混音台](docs/screenshot-mixer.png)
+![成品处理：试听对比 + 结尾曲线](docs/screenshot-mastering.png)
+![文件资料：标签与封面](docs/screenshot-tags-read.png)
 
-![智能修音 / 和声面板](docs/screenshot-tune.png)
+更多界面：`docs/` 里有分轨、修音和声、效果器、响度裁剪、发行前检查、批量处理、赞助面板等全部截图。
 
-![文件资料：标签与封面](docs/screenshot-tags.png)
+## 推广短片
 
-![导出：结尾处理 + 发行前检查](docs/screenshot-export-end.png)
+竖屏 56 秒、女声讲解，8 段走完整条链路（本地文件：`docs/promo/stemlab-promo-vertical.mp4`，约 10 MB，未入库）。
 
-![发行检查结果与「修已导出的成品」](docs/screenshot-release-check.png)
-![响度与裁剪 / 批量修文件夹](docs/screenshot-loud-trim.png)
-![结尾可视化：最后 10 秒电平曲线](docs/screenshot-tail-curve.png)
-![批量处理进度与导出结果回显](docs/screenshot-batch.png)
+![短片封面](docs/promo/cover.jpg)
+
+制作方式在 [`tools/build_promo.py`](tools/build_promo.py)：改脚本顶部的分镜表就能换文案、换截图重出片。
+
+## 最近更新（v1.0 之后）
+
+- **成品处理独立成页**：原来挤在「导出」抽屉里的成品处理（响度预设 / 头尾裁剪 / 导出带标签 / 结尾曲线 / 批量修成品）搬到「成品处理」页，按「试听 → 调整 → 导出」的流水线排序，新增 `/api/preview` 真渲染 A/B 试听。
+- **导入保留标签彻底修好**：前端传真实文件名 + 服务端按文件头兜底识别格式，MP3/FLAC/M4A 的标题、艺术家、封面不再丢。
+- **结尾淡出落在音乐真正结束处**：旧版把淡出算在整个文件尾巴上，末尾挂着静音时淡出全落在静音里，音乐照样「啪」地停——平台判截断的根因。
+- **分轨设备可见**：面板直接显示「自动检测到 GPU xxx · torch x.x · 模型 htdemucs」。
+- 审计并修掉 8 处问题（Range 后缀解析、试听文件污染导出目录、A/B 切换丢位置、报告自相矛盾的建议淡出、面板残留旧值等），`tools/apitest.py` **171 项断言全通过**。
+
+## 为什么强调本地
+
+音乐是私人的。这里没有云端队列、没有积分、没有「免费版限 3 分钟」：所有 DSP、Demucs 推理、编码都在本机跑，
+唯一的网络请求只有首次安装依赖和下载 ffmpeg。你断网也能用。
+
+## 文档导航
+
+- 分轨 / 编曲 / 人味链 的实现细节 → [分轨是怎么做的](#分轨是怎么做的)、[编曲是怎么做的](#编曲是怎么做的)、[人味处理链](#人味处理链母带导出时生效)
+- 效果器、修音和声、文件资料、导出与成品处理 → 见下方同名章节
+- 依赖、移植、ACE-Step 生成式伴奏 → [依赖与移植](#依赖与移植)、[把 ACE-Step 1.5 接进来](#把-ace-step-15-接进来生成式伴奏可选)
+- 常见坑与许可 → [常见问题](#常见问题)、[许可与商用](#许可与商用)
 
 ---
 
-## 启动
+## 启动（细节）
 
-双击 `start.bat`（首次会自动安装 numpy / lameenc / mutagen，并下载内置 ffmpeg 到 `bin\`），浏览器会自己打开 `http://127.0.0.1:8770/`。
+双击 `start.bat` 之后浏览器会自动打开 `http://127.0.0.1:8770/`；关掉命令行窗口即停止服务。
 
-手动启动（Windows，先装好 Python 3.10+）：
-
-```bat
-cd /d <本项目所在目录>
-pip install -r requirements.txt
-python server.py
-```
-
-关闭命令行窗口即停止服务。端口被占用时可换端口：
+端口被占用、或者不想自动开浏览器：
 
 ```bat
 set STEMLAB_PORT=8780 && python server.py
+set STEMLAB_NO_BROWSER=1 && python server.py
 ```
+
+非 Windows 也可以用同一份代码：`pip install -r requirements.txt` 后 `python server.py`，
+ffmpeg 放不放进 `bin\` 都行，找不到时会退回系统里的 `ffmpeg`。
 
 ## 界面怎么用
 
