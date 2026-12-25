@@ -291,10 +291,13 @@ function seek(t) {
 
 function loop() {
   cancelAnimationFrame(rafId);
+  // 时间码只在文字真的变了才写 DOM（每帧写会让整条 footer 反复重排）
+  let lastText = '';
   const step = () => {
     if (!playing) return;
     const t = engine.position();
-    $('#curTime').textContent = fmt(t);
+    const txt = fmt(t);
+    if (txt !== lastText) { lastText = txt; $('#curTime').textContent = txt; }
     timeline.setPlayhead(t);
     updateMeters();
     if (t > totalDuration() + 0.25) { stop(); return; }

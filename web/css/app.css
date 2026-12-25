@@ -388,10 +388,15 @@ input.mini:hover::-webkit-slider-thumb { background: #fff; }
 }
 .tbtn.play.playing { background: linear-gradient(135deg, #f472b6, #fb7185); }
 
-.time { display: flex; align-items: baseline; gap: 7px; font-variant-numeric: tabular-nums; }
-.time #curTime { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.time { display: flex; align-items: baseline; gap: 7px; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+/* 时间码宽度写死：数字进位时不再挤动后面 BPM / MASTER / 缩放 / 混音台 */
+.time #curTime { font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
+  display: inline-block; min-width: 7.6ch; text-align: left; flex: 0 0 auto; }
 .time i { color: var(--muted-2); font-style: normal; }
-.time #totalTime { font-size: 12px; color: var(--muted); }
+.time #totalTime { font-size: 12px; color: var(--muted);
+  display: inline-block; min-width: 6.4ch; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+/* 窄窗口下 footer 里的按钮不要折成两行（"全曲"被挤成上下一字） */
+footer button { white-space: nowrap; flex: 0 0 auto; }
 
 .tempo, .master, .zoomer { display: flex; align-items: center; gap: 8px; }
 .tempo label, .master label, .zoomer label {
