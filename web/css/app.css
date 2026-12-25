@@ -986,3 +986,38 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .end-grid .mini.wide { grid-column: 1 / -1; }
 .end-box .chk { margin-top: 7px; line-height: 1.5; align-items: flex-start; }
 .end-box .chk input { margin-top: 2px; }
+
+/* ---------- 成品处理：面板内试听 A/B ---------- */
+.ab-box {
+  margin: 14px 0 4px;
+  padding: 13px 13px 11px;
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.10), rgba(16, 16, 24, 0.0) 72%);
+  border: 1px solid rgba(52, 211, 153, 0.26);
+  border-radius: 12px;
+}
+.ab-box .end-hd b { color: #7ef0c0; }
+.ab-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ab-row .seg { margin-left: auto; }
+.ab-info { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.ab-info code { color: #c7c9ff; }
+.ab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-bottom: 8px; }
+.ab-kv { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); border-radius: 8px; }
+.ab-kv span { font-size: 10.5px; color: var(--muted-2); }
+.ab-kv b { font-size: 12px; color: var(--text); font-weight: 600; }
+.ab-info .bad { color: #ff8a8a; }
+
+/* ---------- 导出面板：指向成品处理的提示 ---------- */
+.tip-box {
+  margin: 14px 0 12px;
+  padding: 12px 13px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(129, 140, 248, 0.24);
+  border-radius: 11px;
+}
+.tip-box b { color: #c7c9ff; }
+.ab-row .seg { flex: 0 0 auto; }
+.ab-row .seg button { white-space: nowrap; }

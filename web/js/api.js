@@ -46,6 +46,7 @@ export const api = {
   exportMix: (payload) => req('/api/export', json(payload)),
   exportStems: (payload) => req('/api/export_stems', json(payload)),
   releaseCheck: (payload) => req('/api/release_check', json(payload)),
+  preview: (payload) => req('/api/preview', json(payload)),
   fadeFile: (payload) => req('/api/fade_file', json(payload)),
   fadeFolder: (payload) => req('/api/fade_folder', json(payload)),
   job: (id) => req('/api/job?id=' + encodeURIComponent(id)),

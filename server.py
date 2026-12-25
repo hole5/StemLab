@@ -164,11 +164,13 @@ class Api(BaseHTTPRequestHandler):
         return True
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
-              extra: dict | None = None):
+              extra: dict | None = None, accept_range: bool = False):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if accept_range:
+            self.send_header("Accept-Ranges", "bytes")
         origin = (self.headers.get("Origin") or "").strip()
         if origin and self._origin_ok():  # 只为同源页面回 CORS 头，不再通配 *
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -203,9 +205,31 @@ class Api(BaseHTTPRequestHandler):
             self._err("文件不存在", 404)
             return
         ext = os.path.splitext(path)[1].lower()
+        ctype = MIME.get(ext, "application/octet-stream")
+        is_audio = ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg")
+        rng = (self.headers.get("Range") or "").strip()
+        if is_audio and rng.startswith("bytes="):
+            # 支持 Range，否则 <audio> 拖动进度条会从头开始
+            size = os.path.getsize(path)
+            spec = rng[len("bytes="):].split(",")[0].strip()
+            a, _, b = spec.partition("-")
+            try:
+                start = int(a) if a else 0
+                end = int(b) if b else size - 1
+            except ValueError:
+                start, end = 0, size - 1
+            start = max(0, min(start, size - 1))
+            end = max(start, min(end, size - 1))
+            with open(path, "rb") as f:
+                f.seek(start)
+                chunk = f.read(end - start + 1)
+            self._send(206, chunk, ctype,
+                       extra={"Content-Range": "bytes %d-%d/%d" % (start, end, size)},
+                       accept_range=True)
+            return
         with open(path, "rb") as f:
             data = f.read()
-        self._send(200, data, MIME.get(ext, "application/octet-stream"))
+        self._send(200, data, ctype, accept_range=is_audio)
 
     # ------------------------------------------------------------ GET
     def do_GET(self):
@@ -229,8 +253,13 @@ class Api(BaseHTTPRequestHandler):
                 name = os.path.basename(q["f"][0])
                 self._serve_file(os.path.join(project.TRACK_DIR, name))
             elif p.startswith("/exports/"):
-                name = os.path.basename(p)
-                self._serve_file(os.path.join(project.EXPORT_DIR, name))
+                # 允许 exports 下一层子目录（分轨目录 / _preview 试听），但不许穿越
+                rel = unquote(p[len("/exports/"):]).replace("\\", "/")
+                parts = [x for x in rel.split("/") if x not in ("", ".", "..")]
+                if not parts:
+                    self._err("文件不存在", 404)
+                else:
+                    self._serve_file(os.path.join(project.EXPORT_DIR, *parts))
             elif p == "/api/state":
                 self._json({"ok": True, "state": project.load()})
             elif p == "/api/tag":
@@ -292,6 +321,8 @@ class Api(BaseHTTPRequestHandler):
                 self._export_stems(self._payload())
             elif p == "/api/release_check":
                 self._release_check(self._payload())
+            elif p == "/api/preview":
+                self._preview(self._payload())
             elif p == "/api/fade_file":
                 self._fade_file(self._payload())
             elif p == "/api/fade_folder":
@@ -385,7 +416,8 @@ class Api(BaseHTTPRequestHandler):
                            cover_action="set" if meta["cover"] else "keep")
             except Exception:
                 pass
-        tr = project.add_track(state, name=name, file=fname,
+        tr = project.add_track(state, name=((meta["tags"].get("title") or "").strip()[:60] or name),
+                               file=fname,
                                duration=audio_io.duration_of(x, audio_io.PROJECT_SR), kind="audio")
         self._json({"ok": True, "track": tr, "state": state})
 
@@ -715,6 +747,55 @@ class Api(BaseHTTPRequestHandler):
         self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR, "tag": tag_info,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
+
+    def _preview(self, payload: dict):
+        """试听：把当前设置（响度 / 裁剪 / 结尾）真的处理一遍，落两份文件供 A/B 对比。
+
+        和导出走同一套 engine 调用，所以"试听听到的"就是"导出得到的"。
+        """
+        tracks = self._collect(payload)
+        if not tracks:
+            self._err("还没有音轨，无法试听")
+            return
+        master = _fnum(payload.get("masterGain", 1.0), 1.0, 0.0, 2.0)
+        t0 = time.time()
+        mix = mixer.build_mix(tracks, master_gain=master, master_fx=payload.get("masterFx"))
+        out_dir = os.path.join(project.EXPORT_DIR, "_preview")
+        os.makedirs(out_dir, exist_ok=True)
+        # 原声：只过母带，不做结尾/响度/裁剪
+        src = audio_io.PROJECT_SR
+        before_path = os.path.join(out_dir, "preview_before.wav")
+        audio_io.write_wav(before_path, mix, src, 24)
+        y = mix
+        trim_info = {"applied": False}
+        trim_spec = payload.get("trim")
+        if isinstance(trim_spec, dict) and trim_spec.get("on"):
+            y, trim_info = release_mod.trim_edges(
+                y, src, head=_fnum(trim_spec.get("head", 1.5), 1.5),
+                tail=_fnum(trim_spec.get("tail", 0.5), 0.5))
+        loud_info = {"applied": False}
+        loud_spec = payload.get("loud")
+        if isinstance(loud_spec, dict) and loud_spec.get("on"):
+            y, loud_info = release_mod.make_loud(y, src, loud_spec)
+        y, end_info = release_mod.make_end(y, src, payload.get("end") or {"on": True, "auto": True, "tail": 0.3})
+        after_path = os.path.join(out_dir, "preview_after.wav")
+        audio_io.write_wav(after_path, y, src, 24)
+        stamp = int(time.time() * 1000)
+        before_rep = release_mod.analyze(mix, src)
+        after_rep = release_mod.analyze(y, src)
+        self._json({
+            "ok": True,
+            "before_url": "/exports/_preview/preview_before.wav?v=" + str(stamp),
+            "after_url": "/exports/_preview/preview_after.wav?v=" + str(stamp),
+            "before": {"duration": before_rep.get("duration"), "lufs": before_rep.get("lufs"),
+                       "true_peak_db": before_rep.get("true_peak_db"),
+                       "tail_curve": before_rep.get("tail_curve")},
+            "after": {"duration": after_rep.get("duration"), "lufs": after_rep.get("lufs"),
+                      "true_peak_db": after_rep.get("true_peak_db"),
+                      "tail_curve": after_rep.get("tail_curve")},
+            "end": end_info, "loud": loud_info, "trim": trim_info,
+            "elapsed": round(time.time() - t0, 1),
+        })
 
     def _release_check(self, payload: dict):
         """发行前检查：渲染一遍当前混音，给出结尾截断 / 峰值 / 响度等指标与淡出建议。"""

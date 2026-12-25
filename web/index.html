@@ -58,6 +58,10 @@
       <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 7h16M4 12h10M4 17h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18.5" cy="12" r="2.2" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
       <span class="lbl">文件资料</span>
     </button>
+    <button class="btn" id="btnMaster" title="在工程里先把响度 / 头尾 / 结尾处理好，试听满意了再导出">
+      <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 14V10m4 7V7m4 12V5m4 10v-4m4 4V9" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      <span class="lbl">成品处理</span>
+    </button>
     <button class="btn ghost sponsor-btn" id="btnSponsor" title="自愿赞助支持开发 · 微信扫码">
       <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 20s-7-4.35-7-9.3A4.2 4.2 0 0 1 12 8a4.2 4.2 0 0 1 7 2.7C19 15.65 12 20 12 20Z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/></svg>
       <span class="lbl">赞助</span>
@@ -158,6 +162,7 @@
         </div>
       </div>
       <button class="btn primary wide" id="sepRun">开始分轨</button>
+      <p class="note" id="sepDevice">设备探测：…</p>
       <p class="note" id="sepNote">DSP 分轨是快速预览级：鼓/贝斯分离较干净，人声轨会带少量伴奏串音。需要更高质量可自行 <code>pip install demucs</code> 后选 Demucs。</p>
     </section>
 
@@ -286,19 +291,31 @@
       <p class="note" id="aceHint">本机没装 ACE-Step 也没关系：面板可以指向任何兼容该协议的服务。安装与显存档位见 <code>docs\\ACE-Step接入.md</code>。</p>
     </section>
 
-    <section class="panel" data-panel="export">
-      <label class="field"><span>文件名</span><input id="expName" value="mixdown"></label>
-      <div class="field"><span>格式</span>
-        <div class="seg" id="expFmt">
-          <button data-v="wav" class="on">WAV 24bit</button>
-          <button data-v="mp3">MP3 320k</button>
+    <section class="panel" data-panel="mastering">
+      <p class="panel-desc">这里是<b>成品的处理环节</b>：先把响度、头尾、结尾在工程里处理好，<b>试听确认</b>没问题，再点导出。听到的就是导出得到的。</p>
+
+      <div class="ab-box">
+        <div class="end-hd"><b>试听对比</b><span class="mini-hint">原声 vs 按当前设置处理后的成品</span></div>
+        <div class="ab-row">
+          <button class="btn small primary" id="abRender">① 渲染处理后的成品</button>
+          <div class="seg tiny" id="abPick">
+            <button data-v="before" class="on">原声</button>
+            <button data-v="after">处理后</button>
+          </div>
         </div>
+        <div class="ab-info" id="abInfo">还没渲染。上面先按需要勾好响度 / 裁剪 / 结尾，点「渲染处理后的成品」。</div>
+        <audio id="abAudio" controls preload="none" style="width:100%;margin-top:8px" hidden></audio>
+        <div class="tail-chart-wrap" id="abChartWrap" hidden>
+          <span class="tail-chart-lbl">处理后的最后 10 秒电平</span>
+          <canvas id="abChart" class="tail-chart"></canvas>
+        </div>
+        <p class="note">试听用的是导出同一套计算（裁剪 → 响度 → 结尾淡出），所以这里听着没问题，导出的成品就是它。一首 4 分钟的歌约 20–40 秒（要真测响度和真峰值）。</p>
       </div>
 
       <div class="end-box">
         <div class="end-hd">
           <b>结尾处理</b>
-          <label class="chk"><input type="checkbox" id="endOn" checked> 导出时自动收尾</label>
+          <label class="chk"><input type="checkbox" id="endOn" checked> 自动收尾</label>
         </div>
         <p class="panel-desc">抖音 / 网易云 / QQ 音乐最常拒收的就是「结尾有明显截断感」。这里按结尾实际音量自动算淡出长度，再补一点尾部静音。</p>
         <div class="end-grid">
@@ -319,11 +336,6 @@
         </div>
       </div>
 
-      <button class="btn primary wide" id="expRun">导出混音</button>
-      <button class="btn wide" id="expStems">导出分轨（每轨一个文件）</button>
-      <button class="btn wide" id="relCheck">发行前检查 · 结尾 / 峰值 / 响度</button>
-      <div class="report" id="relReport"></div>
-
       <div class="end-box">
         <div class="end-hd"><b>响度与裁剪</b></div>
         <div class="end-grid">
@@ -343,10 +355,16 @@
             <input id="loudCeil" type="number" min="-3" max="0" step="0.1" value="-1">
           </label>
         </div>
-        <label class="chk" style="margin-top:9px"><input type="checkbox" id="loudOn"> 导出时把响度拉到目标（只改整体音量，压住真峰值，不压动态）</label>
+        <label class="chk" style="margin-top:9px"><input type="checkbox" id="loudOn"> 把响度拉到目标（只改整体音量，压住真峰值，不压动态）</label>
         <label class="chk"><input type="checkbox" id="trimOn"> 自动裁掉开头 &gt; 1.5 s / 结尾 &gt; 0.5 s 的空白</label>
-        <label class="chk"><input type="checkbox" id="expTagOn"> 导出时把「文件资料」里的标题/艺术家/封面写进文件</label>
+        <label class="chk"><input type="checkbox" id="expTagOn"> 顺便把「文件资料」里的标题/艺术家/封面写进成品</label>
       </div>
+
+      <button class="btn wide" id="relCheck">发行前检查 · 结尾 / 峰值 / 响度</button>
+      <div class="report" id="relReport"></div>
+
+      <button class="btn primary wide" id="masterExport">按这套设置导出成品</button>
+      <p class="note" id="masterExpHint">导出后会跳到「导出」页显示下载链接、保存位置和最后 8 秒回听。</p>
 
       <div class="fix-box">
         <div class="end-hd"><b>修已导出的成品</b><span class="mini-hint">平台已经拒了？不用回工程重导</span></div>
@@ -379,6 +397,24 @@
         <p class="note">结果写到该文件夹下的 <code>_已淡出\</code> 子目录，原文件不动。</p>
         <div class="report" id="batchReport"></div>
       </div>
+    </section>
+
+    <section class="panel" data-panel="export">
+      <label class="field"><span>文件名</span><input id="expName" value="mixdown"></label>
+      <div class="field"><span>格式</span>
+        <div class="seg" id="expFmt">
+          <button data-v="wav" class="on">WAV 24bit</button>
+          <button data-v="mp3">MP3 320k</button>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <b>先处理，再导出。</b>响度归一、头尾裁剪、结尾淡出和试听都在 <b>「成品处理」</b> 页里做——那里改完试听满意，回来点导出，得到的成品和试听的一模一样。
+        <div style="margin-top:8px"><button class="btn small" id="goMaster">去成品处理</button></div>
+      </div>
+
+      <button class="btn primary wide" id="expRun">导出混音</button>
+      <button class="btn wide" id="expStems">导出分轨（每轨一个文件）</button>
 
       <div class="result" id="expResult"></div>
       <p class="note">输出目录：<code id="expDir">D:\StemLab\data\exports</code></p>

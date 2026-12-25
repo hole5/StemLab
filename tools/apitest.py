@@ -212,6 +212,32 @@ def main():
             if rd.get("ok"):
                 jreq("/api/tracks/" + rd["track"]["id"], "DELETE")
 
+        # 导入 MP3 时必须把 ID3 里的资料带进工程（前端也走这条路：原文件给服务端解码）
+        mp3 = os.path.join(TMP, "carrytag.mp3")
+        try:
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-i", wav,
+                            "-c:a", "libmp3lame", "-b:a", "192k", "-t", "0.6", mp3],
+                           check=True, capture_output=True, timeout=120)
+            sys.path.insert(0, HERE)
+            from engine import tags as _tg
+            _tg.write(mp3, {"title": "MP3 里的标题", "artist": "MP3 里的艺术家",
+                            "genre": "Rock & Roll"}, cover_action="keep")
+            code, rm = jreq("/api/tracks?name=carrytag.mp3", "POST", open(mp3, "rb").read(),
+                            ctype="application/octet-stream")
+            check("导入 MP3 成功", code == 200 and rm.get("ok"), rm.get("error"))
+            if rm.get("ok"):
+                check("导入 MP3 后名字用标签标题", rm["track"]["name"] == "MP3 里的标题",
+                      rm["track"]["name"])
+                code, lm3 = jreq("/api/tag/list?source=project")
+                it = next((f for f in (lm3.get("files") or [])
+                           if (f.get("path") or "").endswith(rm["track"]["file"])), None)
+                check("导入 MP3 后工程轨能读到标签",
+                      bool(it) and it["tags"].get("title") == "MP3 里的标题"
+                      and it["tags"].get("artist") == "MP3 里的艺术家", it and it["tags"])
+                jreq("/api/tracks/" + rm["track"]["id"], "DELETE")
+        except Exception as e:
+            print("  跳过 MP3 标签导入（编码器不可用：%s）" % e)
+
     print("== 文件资料（标签 / 封面）==")
     tg = caps.get("tags") or {}
     check("caps 报告 tags 段（10 个字段）", len(tg.get("fields") or []) == 10, tg)
@@ -515,6 +541,42 @@ def main():
     check("补淡出保留了原时长量级",
           abs(((r.get("after") or {}).get("duration") or 0) -
               ((r.get("before") or {}).get("duration") or 0)) < 5.0)
+    print("== 成品处理：工程内试听（A/B）==")
+    code, r = jreq("/api/preview", "POST", {
+        "masterGain": 1.0, "tracks": [],
+        "end": {"on": True, "auto": True, "tail": 0.3, "curve": "cos"},
+        "loud": {"on": True, "preset": "stream", "lufs": -14, "ceiling": -1},
+        "trim": {"on": True, "head": 1.5, "tail": 0.5},
+    })
+    check("试听接口 200", code == 200 and r.get("ok"), r.get("error"))
+    check("试听给出 A/B 两条地址",
+          (r.get("before_url") or "").startswith("/exports/_preview/")
+          and (r.get("after_url") or "").startswith("/exports/_preview/"), r.get("after_url"))
+    check("试听回传三档处理结果", all(isinstance(r.get(k), dict) for k in ("end", "loud", "trim")), list(r.keys()))
+    _b, _a = r.get("before") or {}, r.get("after") or {}
+    check("处理后不比原声长", _a.get("duration") <= _b.get("duration") + 0.01, (_b.get("duration"), _a.get("duration")))
+    check("试听回传先后响度", isinstance(_b.get("lufs"), (int, float))
+          and isinstance(_a.get("lufs"), (int, float)), (_b.get("lufs"), _a.get("lufs")))
+    if (r.get("loud") or {}).get("applied"):
+        check("响度确实被拉起来了", _a["lufs"] > _b["lufs"], (_b.get("lufs"), _a.get("lufs")))
+    _probe = os.path.join(DATA_DIR, "exports", "_preview", "preview_after.wav")
+    check("试听文件真的落盘", os.path.isfile(_probe) and os.path.getsize(_probe) > 10000, _probe)
+    code, body = req("/exports/_preview/preview_after.wav")
+    check("子目录里的试听文件能取到", code == 200 and body[:4] == b"RIFF", (code, body[:4]))
+
+    # 结尾挂着静音、但音乐是"啪一下停住"的：auto 也要补一段淡出
+    _sr8 = 48000
+    _n = int(_sr8 * 6)
+    _tone = (0.5 * np.sin(2 * np.pi * 220 * np.arange(_n) / _sr8)).astype(np.float32)
+    _pad = np.zeros(_sr8, dtype=np.float32)          # 后面挂 1 s 数字静音
+    _cut = np.stack([np.concatenate([_tone, _pad])] * 2, 1)
+    _y2, _i2 = _rel.make_end(_cut, _sr8, {"on": True, "auto": True, "tail": 0.3})
+    check("静音尾巴 + 硬切也要补淡出", _i2.get("fade_out", 0) > 0 and _i2.get("silent_tail_kept"),
+          _i2)
+    _seg = _y2[int(5.2 * _sr8):int(5.9 * _sr8)]        # 音乐末尾那一小段（淡出最深处）
+    _tail_db = 20 * np.log10(max(1e-9, float(np.sqrt(np.mean(_seg ** 2))) / 0.5))
+    check("补的淡出真的把结尾压下去了", _tail_db < -12.0, round(_tail_db, 1))
+
     print("== 重采样质量（导入 44.1k 素材不被糊掉）==")
     from engine import audio_io as _aio
     _t = np.arange(44100) / 44100.0

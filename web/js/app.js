@@ -343,11 +343,26 @@ async function importFiles(files) {
           busy(true, `正在转换 ${f.name}`, '重新编码为标准 WAV');
           r = await api.upload(base, AudioEngine.encodeWav(buf));
         }
-      } else if (buf) {
-        r = await api.upload(base, AudioEngine.encodeWav(buf));
       } else {
-        busy(true, `正在导入 ${f.name}`, '浏览器不支持该编码，改用 ffmpeg 解码');
-        r = await api.upload(base, f);
+        // 非 WAV：把原文件直接交给服务端解码，这样 MP3/FLAC/M4A 里的标题/艺术家/封面
+        // 才能跟着进工程（浏览器解码出来的 WAV 是裸音频，标签会全部丢掉）
+        let origErr = null;
+        if (caps.ffmpeg !== false) {
+          try {
+            busy(true, `正在导入 ${f.name}`, '服务端解码 · 保留文件资料');
+            r = await api.upload(base, f);
+          } catch (e) {
+            origErr = e;
+          }
+        }
+        if (!r) {
+          if (!buf) {
+            if (origErr) throw origErr;
+            throw new Error('这条音频浏览器和 ffmpeg 都解不开');
+          }
+          busy(true, `正在转换 ${f.name}`, '改用浏览器解码（该文件没有可读取的资料）');
+          r = await api.upload(base, AudioEngine.encodeWav(buf));
+        }
       }
       if (buf) {
         engine.resolved.set(r.track.file, buf);
@@ -376,8 +391,18 @@ async function importFiles(files) {
 /* 分轨面板底部说明：按引擎与设备给出真实预期 */
 function updateSepNote() {
   const el = $('#sepNote');
-  if (!el) return;
+  const dev = $('#sepDevice');
   const dq = caps.demucs_info || {};
+  if (dev) {
+    if (!dq.available) {
+      dev.innerHTML = 'Demucs：<b>未安装</b>（当前只有 DSP 快速分轨）。装好后会自动切到显卡推理，不用改任何设置。';
+    } else if (dq.device === 'cuda') {
+      dev.innerHTML = `Demucs：<b>已安装 · 自动检测到 GPU</b> <code>${esc(dq.gpu || 'CUDA')}</code> · torch ${esc(dq.torch || '?')} · 模型 ${esc(dq.model || 'htdemucs')}`;
+    } else {
+      dev.innerHTML = `Demucs：<b>已安装 · 只识别到 CPU</b> · torch ${esc(dq.torch || '?')}（有显卡但这里是 CPU，通常是 torch 装的是 CPU 版）`;
+    }
+  }
+  if (!el) return;
   if (sepEngine === 'demucs') {
     if (dq.device === 'cuda') {
       el.innerHTML = `Demucs（GPU）：质量接近商业 stem，实测约 <strong>2 倍实时</strong>（一首 5 分钟的歌 3–5 分钟）。当前设备：<code>${esc(dq.gpu || 'CUDA')}</code>`;
@@ -678,7 +703,7 @@ async function runExport() {
     box.classList.add('show');
     const endInfo = (r.result && r.result.end) || {};
     const endTxt = endInfo.applied
-      ? `淡出 ${endInfo.fade_out} s · 淡入 ${endInfo.fade_in} s · 尾部静音 ${endInfo.tail} s · ${endInfo.curve === 'linear' ? '直线' : 'S 曲线'}`
+      ? `淡出 ${endInfo.fade_out} s · 淡入 ${endInfo.fade_in} s · 尾部静音 ${endInfo.tail} s · ${endInfo.curve === 'linear' ? '直线' : 'S 曲线'}${endInfo.silent_tail_kept ? ' · 淡出收在音乐末尾' : ''}`
       : '结尾未处理';
     const loudInfo = (r.result && r.result.loud) || {};
     const loudTxt = loudInfo.applied
@@ -845,12 +870,80 @@ async function runReleaseCheck() {
         $('#endFade').value = d.fade_suggest;
         $('#endOn').checked = true;
         saveEndPrefs();
-        toast(`已设为淡出 ${d.fade_suggest} s，直接点“导出混音”`, 'ok');
+        toast(`已设为淡出 ${d.fade_suggest} s，重新渲染试听确认后导出`, 'ok');
       });
     }
   } catch (e) {
     box.innerHTML = `<p class="note">检查失败：${esc(e.message)}</p>`;
   }
+}
+
+/* ------------------------------------------------------------------ 成品处理：先在工程内试听 */
+let abSide = 'before';
+let abUrls = { before: '', after: '' };
+let abBusy = false;
+
+function setAbSide(v) {
+  abSide = v;
+  $$('#abPick button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+  const at = $('#abAudio');
+  if (!at || !abUrls[v]) return;
+  const pos = at.currentTime;
+  const wasPlaying = !at.paused;
+  at.src = abUrls[v];
+  const once = () => {
+    at.removeEventListener('loadedmetadata', once);
+    try { at.currentTime = Math.min(pos, (at.duration || pos) - 0.05); } catch (e) { /* 忽略 */ }
+    if (wasPlaying) at.play().catch(() => {});
+  };
+  at.addEventListener('loadedmetadata', once);
+}
+
+async function runPreview() {
+  if (!S.tracks.length) { toast('还没有音轨'); return; }
+  if (abBusy) return;
+  const info = $('#abInfo');
+  abBusy = true;
+  info.innerHTML = '正在按当前设置渲染…（4 分钟的歌约 20–40 秒）';
+  try {
+    await flushPatches();
+    const r = await api.preview(exportPayload());
+    const b = r.before || {};
+    const a = r.after || {};
+    const e = r.end || {};
+    const l = r.loud || {};
+    const t = r.trim || {};
+    abUrls = { before: r.before_url, after: r.after_url };
+    const lines = [
+      `<div class="ab-kv"><span>时长</span><b>${fmt(b.duration).slice(0, 5)} → ${fmt(a.duration).slice(0, 5)}</b></div>`,
+      `<div class="ab-kv"><span>响度</span><b>${l.applied ? `${l.before_lufs} → ${l.after_lufs} LUFS` : '未做归一（' + (b.lufs === null ? '静音' : b.lufs + ' LUFS') + '）'}</b></div>`,
+      `<div class="ab-kv"><span>真峰值</span><b>${b.true_peak_db} → ${a.true_peak_db} dBTP</b></div>`,
+      `<div class="ab-kv"><span>结尾</span><b>${e.applied ? `淡出 ${e.fade_out} s · 尾部静音 ${e.tail} s${e.silent_tail_kept ? ' · 淡出收在音乐末尾' : ''}` : '未处理'}</b></div>`,
+      `<div class="ab-kv"><span>头尾空白</span><b>${t.applied ? `裁掉 头 ${t.cut_head} s / 尾 ${t.cut_tail} s` : '未裁'}</b></div>`,
+    ];
+    info.innerHTML = `<div class="ab-grid">${lines.join('')}</div>
+      <p class="note">下面用「原声 / 处理后」切换试听，开关就在同一个播放位置，方便直接对比。</p>`;
+    const at = $('#abAudio');
+    at.hidden = false;
+    at.src = abUrls[abSide];
+    at.play().catch(() => {});
+    if (a.tail_curve) {
+      const wrap = $('#abChartWrap');
+      wrap.hidden = false;
+      drawTailChart($('#abChart'), a.tail_curve, !!(a.tail_curve && a.tail_curve.abrupt));
+    }
+    toast(`试听已就绪 · ${r.elapsed}s 渲染`, 'ok');
+  } catch (err) {
+    info.innerHTML = `<span class="bad">渲染失败：${esc(err.message)}</span>`;
+  } finally {
+    abBusy = false;
+  }
+}
+
+async function exportFromMaster() {
+  await runExport();
+  const box = $('#expResult');
+  if (box && box.classList.contains('show')) openDrawer('export');
 }
 
 /* ------------------------------------------------------------------ 修已导出的成品 */
@@ -1765,7 +1858,7 @@ async function saveTag() {
 }
 
 /* ------------------------------------------------------------------ 抽屉 */
-const PANEL_TITLE = { separate: '快速分轨', arrange: 'AI 编曲', tune: '智能修音 / 和声', ai: 'AI 生成（ACE-Step）', export: '导出', fx: '效果器 FX', tags: '文件资料 · 标签与封面', sponsor: '赞助支持' };
+const PANEL_TITLE = { separate: '快速分轨', arrange: 'AI 编曲', tune: '智能修音 / 和声', ai: 'AI 生成（ACE-Step）', mastering: '成品处理 · 试听后再导出', export: '导出', fx: '效果器 FX', tags: '文件资料 · 标签与封面', sponsor: '赞助支持' };
 
 function openDrawer(name) {
   $$('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
@@ -2181,6 +2274,20 @@ function bindUI() {
   });
   $('#expRun').addEventListener('click', runExport);
   $('#expStems').addEventListener('click', runExportStems);
+  $('#btnMaster').addEventListener('click', () => openDrawer('mastering'));
+  $('#goMaster').addEventListener('click', () => openDrawer('mastering'));
+  $('#masterExport').addEventListener('click', exportFromMaster);
+  $('#abRender').addEventListener('click', runPreview);
+  $('#abPick').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    setAbSide(b.dataset.v);
+  });
+  ['#endOn', '#endAuto', '#endFade', '#endIn', '#endTail',
+    '#loudPreset', '#loudLufs', '#loudCeil', '#loudOn', '#trimOn', '#expTagOn'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', () => { abUrls = { before: '', after: '' }; });
+  });
   $('#relCheck').addEventListener('click', runReleaseCheck);
   $('#fixRun').addEventListener('click', runFadeFile);
   $('#batchRun').addEventListener('click', runBatchFade);

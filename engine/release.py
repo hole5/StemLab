@@ -178,10 +178,13 @@ def suggest_fade(y: np.ndarray, sr: int, lo: float = 1.0, hi: float = 6.0) -> fl
     停在 -6 dB（正在唱副歌时被切）就得 5 s 才听不出刀口。
     """
     p = end_profile(y, sr)
-    if p["trailing"] >= 0.6:                # 本来就有 0.6 s 以上静音，平台不会挑
-        return 0.0
     if not p["levels"]:
         return 0.0
+    if p["trailing"] >= 0.6:
+        # 尾巴已经挂着 0.6 s 以上静音：补一段 1.5 s 的收尾就够了。
+        # 这段淡出会连同那截静音一起覆盖（见 make_end），只会把"啪一下停住"抹平，
+        # 落在已经很低的位置上，听不出副作用。
+        return 1.5
     level = max(p["pre_level"], p["rms_db"])
     if level >= -9.0:
         sec = 5.0
@@ -305,9 +308,23 @@ def make_end(y: np.ndarray, sr: int, spec: dict | None) -> tuple[np.ndarray, dic
             fade_out = 3.0
         fade_out = max(0.0, min(20.0, fade_out))
     curve = "linear" if str(spec.get("curve")) == "linear" else "cos"
-    out = apply_end(y, sr, fade_in=fade_in, fade_out=fade_out, tail=tail, curve=curve)
-    return out, {"applied": True, "fade_in": round(fade_in, 2), "fade_out": round(fade_out, 2),
-                 "tail": round(tail, 2), "curve": curve}
+    # 淡出必须收在"音乐真正结束"的位置：如果音频末尾本来就挂着静音，
+    # 把淡出算在整个数组尾巴上会全落在静音里，音乐还是"啪一下停住"。
+    p = end_profile(y, sr)
+    n_music = int(p.get("end") or 0)
+    rest = None
+    if 0 < n_music < len(y):
+        music, rest = y[:n_music], y[n_music:]
+    else:
+        music = y
+    out = apply_end(music, sr, fade_in=fade_in, fade_out=fade_out, tail=tail, curve=curve)
+    if rest is not None and getattr(rest, "size", 0):
+        out = np.concatenate([out, np.asarray(rest, dtype=np.float32)], axis=0)
+    info = {"applied": True, "fade_in": round(fade_in, 2), "fade_out": round(fade_out, 2),
+            "tail": round(tail, 2), "curve": curve}
+    if rest is not None and getattr(rest, "size", 0):
+        info["silent_tail_kept"] = round(float(rest.shape[0]) / sr, 2)
+    return out, info
 
 
 # ---------------------------------------------------------------- 头尾静音裁剪
