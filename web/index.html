@@ -167,6 +167,27 @@
     </section>
 
     <section class="panel" data-panel="arrange">
+      <div class="auto-block">
+        <div class="auto-head"><b>一键智能配乐</b><span>分析原曲 → 按原曲速度与段落加伴奏</span></div>
+        <label class="field"><span>要配乐的音轨</span><select id="autoTrack"></select></label>
+        <div class="grid2">
+          <label class="field"><span>风格</span><select id="autoGenre"></select></label>
+          <label class="field"><span>伴奏音量 <em id="autoLevelV">−10 dB</em></span>
+            <input id="autoLevel" type="range" min="-24" max="0" step="1" value="-10"></label>
+        </div>
+        <div class="field"><span>加哪些声部</span>
+          <div class="auto-parts" id="autoParts">
+            <label><input type="checkbox" value="drums" checked><span>鼓组</span></label>
+            <label><input type="checkbox" value="bass" checked><span>贝斯</span></label>
+            <label><input type="checkbox" value="chords" checked><span>和弦</span></label>
+            <label><input type="checkbox" value="arp" checked><span>琶音</span></label>
+            <label><input type="checkbox" value="pad"><span>铺底</span></label>
+            <label><input type="checkbox" value="lead"><span>旋律</span></label>
+          </div>
+        </div>
+        <button class="btn primary wide" id="autoRun">分析原曲并一键配乐</button>
+        <p class="note" id="autoInfo">测出速度、第一小节位置、调性、和弦循环和段落能量，用真实乐器采样生成一条伴奏轨，从原曲第一小节开始铺到结尾，接缝与结尾都做了淡化。</p>
+      </div>
       <p class="panel-desc">按速度、调性和和弦走向生成鼓组、贝斯、和弦铺底、琶音，可再加<b>弦乐铺底</b>与<b>旋律线</b>。<b>每个声部都优先用真实乐器库（17 件）</b>：真实原声套鼓 36 层力度 + 4 路轮换；和弦可选钢琴 / Wurlitzer 电钢 / Rhodes / 管风琴 / 吉他 / 马林巴 / 大提琴 / 萨克斯 / 二胡 / 钢鼓 / 中世纪里拉琴 / 班卓琴；铺底用大提琴长音，旋律用长笛·萨克斯·二胡·钢鼓·里拉琴·班卓琴·风笛，低音用电贝斯或大号。"演奏感"越大，时值/力度/音高的偏差越像真人演奏。生成后就是普通音轨，可任意调音量、声像、裁剪。</p>
       <div class="grid2">
         <label class="field"><span>风格</span><select id="arrGenre"></select></label>

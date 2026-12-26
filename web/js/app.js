@@ -108,6 +108,7 @@ function render(changedTracks = true) {
     timeline.setTracks(S.tracks);
     renderMixer();
     renderSepTrackOptions();
+    renderAutoTrackOptions();
   }
 }
 
@@ -159,6 +160,16 @@ function renderMixer() {
 
 function renderSepTrackOptions() {
   const sel = $('#sepTrack');
+  const prev = sel.value;
+  sel.innerHTML = S.tracks
+    .map((t) => `<option value="${t.id}">${esc(t.name)} · ${fmt(t.duration).slice(0, 5)}</option>`)
+    .join('');
+  if (S.tracks.some((t) => t.id === prev)) sel.value = prev;
+}
+
+function renderAutoTrackOptions() {
+  const sel = $('#autoTrack');
+  if (!sel) return;
   const prev = sel.value;
   sel.innerHTML = S.tracks
     .map((t) => `<option value="${t.id}">${esc(t.name)} · ${fmt(t.duration).slice(0, 5)}</option>`)
@@ -483,6 +494,47 @@ async function runArrange() {
   } catch (e) {
     busy(false);
     toast(`编曲失败：${e.message}`, 'err');
+  }
+}
+
+/* ------------------------------------------------------ 一键智能配乐 */
+async function runAutoscore() {
+  const id = $('#autoTrack').value;
+  if (!id) { toast('先选一条音轨'); return; }
+  const parts = {};
+  $$('#autoParts input').forEach((i) => { parts[i.value] = i.checked; });
+  if (!Object.values(parts).some(Boolean)) { toast('至少选一个声部'); return; }
+  const info = $('#autoInfo');
+  const levelDb = parseFloat($('#autoLevel').value || '-10');
+  try {
+    busy(true, '正在分析原曲…', '速度 / 第一小节 / 调性 / 和弦循环');
+    await flushPatches();
+    const a = await api.songAnalysis({ trackId: id });
+    const an = a.analysis || {};
+    info.className = 'note';
+    info.innerHTML =
+      `原曲分析 · <b>${an.bpm} BPM</b> · ${esc(an.key)} ${an.scale === 'minor' ? '小调' : '大调'} · ` +
+      `第一小节 ${Number(an.beatOffset).toFixed(2)} s · 循环 ${an.loopBars} 小节 <b>${esc((an.loop || []).join('-'))}</b> · ` +
+      `${an.sections ? an.sections.length : 0} 个段落（${a.elapsed}s）`;
+    busy(true, '正在生成配乐…', '真实乐器采样 · 按段落平铺对齐');
+    const r = await api.autoscore({
+      trackId: id, analysis: an, genre: $('#autoGenre').value, parts,
+      levelDb, chorusDb: 1.5, fadeOut: 2.5, humanize: 0.35,
+    });
+    S = r.state;
+    const buf = await engine.load(r.track.file);
+    timeline.setPeaks(r.track.file, AudioEngine.peaks(buf));
+    mixerSig = '';
+    render(true);
+    busy(false);
+    const m = r.meta || {};
+    info.innerHTML += ` → 已生成配乐轨：${m.loopBars} 小节循环铺满 ${m.duration}s，音量 ${m.levelDb} dB（${r.elapsed}s）`;
+    toast(`智能配乐完成 · ${m.bpm} BPM · ${m.parts.length} 个声部 · ${r.elapsed}s`, 'ok');
+  } catch (e) {
+    busy(false);
+    info.className = 'note';
+    info.textContent = '配乐失败：' + e.message;
+    toast(`智能配乐失败：${e.message}`, 'err');
   }
 }
 
@@ -1922,6 +1974,8 @@ function buildSelects() {
   const entries = Object.entries(caps.genres || {});
   genreSel.innerHTML = (entries.length ? entries : [['pop', '流行 Pop']])
     .map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  const autoGenre = $('#autoGenre');
+  if (autoGenre) autoGenre.innerHTML = genreSel.innerHTML;
 
   const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   $('#arrKey').innerHTML = keys.map((k) => `<option value="${k}">${k}</option>`).join('');
@@ -2085,6 +2139,10 @@ function bindUI() {
   });
   $('#sepRun').addEventListener('click', runSeparate);
   $('#arrRun').addEventListener('click', runArrange);
+  $('#autoRun').addEventListener('click', runAutoscore);
+  $('#autoLevel').addEventListener('input', (e) => {
+    $('#autoLevelV').textContent = `${e.target.value} dB`;
+  });
 
   $('#btnAI').addEventListener('click', () => openDrawer('ai'));
   $('#btnTune').addEventListener('click', () => openDrawer('tune'));

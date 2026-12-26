@@ -1021,3 +1021,25 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .tip-box b { color: #c7c9ff; }
 .ab-row .seg { flex: 0 0 auto; }
 .ab-row .seg button { white-space: nowrap; }
+
+/* ---------- 编曲面板：一键智能配乐 ---------- */
+.auto-block {
+  margin: 0 0 16px;
+  padding: 13px 14px 6px;
+  border-radius: 13px;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  background: linear-gradient(160deg, rgba(124, 92, 255, 0.13), rgba(192, 132, 252, 0.05));
+}
+.auto-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.auto-head b { font-size: 13px; color: #ddd9ff; white-space: nowrap; }
+.auto-head span { font-size: 10.5px; color: var(--muted-2); }
+.auto-parts { display: flex; flex-wrap: wrap; gap: 6px; }
+.auto-parts label {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 9px; border-radius: 8px; font-size: 11.5px;
+  background: #101018; border: 1px solid var(--line); color: var(--muted); cursor: pointer;
+}
+.auto-parts label:has(input:checked) { border-color: rgba(167, 139, 250, 0.6); color: #ddd9ff; }
+.auto-parts input { accent-color: #a78bfa; margin: 0; }
+.auto-block .btn { margin: 4px 0 10px; }
+.auto-block .note { margin-top: 2px; }

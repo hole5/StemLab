@@ -40,6 +40,8 @@ export const api = {
     }),
   separate: (payload) => req('/api/separate', json(payload)),
   arrange: (payload) => req('/api/arrange', json(payload)),
+  songAnalysis: (payload) => req('/api/song_analysis', json(payload)),
+  autoscore: (payload) => req('/api/autoscore', json(payload)),
   analyze: (trackId) => req('/api/analyze?trackId=' + encodeURIComponent(trackId)),
   tune: (payload) => req('/api/tune', json(payload)),
   harmony: (payload) => req('/api/harmony', json(payload)),

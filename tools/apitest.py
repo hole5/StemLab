@@ -126,6 +126,57 @@ def make_wav(path, seconds=1.0, sr=48000, freq=220.0, amp=0.4):
     return path
 
 
+def make_groove(path, sr=48000, bpm=100.0, bars=8):
+    """造一段有真鼓的循环：100 BPM，C-G-Am-F，每小节一脚+军鼓+踩镲，用来测节奏/和弦分析。"""
+    per = 60.0 / bpm
+    bar = per * 4
+    total = int(bar * bars * sr) + sr // 4
+    x = np.zeros(total, dtype=np.float32)
+    prog = [(60, 4), (67, 4), (69, 3), (65, 4)]
+    t_all = np.arange(int(bar * sr)) / sr
+    for b in range(bars):
+        r, q = prog[b % 4]
+        s0 = int(b * bar * sr)
+        for m in (r - 12, r, r + q, r + 7):
+            f = 440.0 * 2 ** ((m - 69) / 12.0)
+            env = np.exp(-t_all * 0.6)
+            seg = (0.13 * env * (np.sin(2 * np.pi * f * t_all)
+                                 + 0.4 * np.sin(4 * np.pi * f * t_all))).astype(np.float32)
+            e = min(seg.size, total - s0)
+            x[s0:s0 + e] += seg[:e]
+        rng = np.random.default_rng(b)
+        for k in range(4):
+            i = s0 + int(k * per * sr)
+            t = np.arange(int(0.13 * sr)) / sr
+            kick = (np.sin(2 * np.pi * (65 - 35 * t / 0.13) * t) * np.exp(-t * 16) * 0.5).astype(np.float32)
+            e = min(kick.size, total - i)
+            x[i:i + e] += kick[:e]
+            if k % 2 == 1:
+                ln = int(0.08 * sr)
+                sn = (rng.normal(0, 1, ln) * np.exp(-np.arange(ln) / sr * 38) * 0.22).astype(np.float32)
+                e = min(ln, total - i)
+                x[i:i + e] += sn[:e]
+            for h in range(2):
+                j = i + int(h * per / 2 * sr)
+                ln = int(0.03 * sr)
+                hh = (rng.normal(0, 1, ln) * np.exp(-np.arange(ln) / sr * 130) * 0.1).astype(np.float32)
+                e = min(ln, total - j)
+                x[j:j + e] += hh[:e]
+    peak = float(np.max(np.abs(x))) or 1.0
+    x = (x / peak * 0.85).astype(np.float32)
+    frames = np.stack([x, x], axis=1)
+    pcm = (np.clip(frames, -1, 1) * 32767).astype("<i2").tobytes()
+    with open(path, "wb") as f:
+        f.write(b"RIFF")
+        f.write(struct.pack("<I", 36 + len(pcm)))
+        f.write(b"WAVEfmt ")
+        f.write(struct.pack("<IHHIIHH", 16, 1, 2, sr, sr * 4, 4, 16))
+        f.write(b"data")
+        f.write(struct.pack("<I", len(pcm)))
+        f.write(pcm)
+    return path
+
+
 def make_voice(path, sr=48000):
     """造一段"跑调人声"：A3(220Hz) 唱 1.0s，再唱 55 音分偏高 1.0s，带 3 次谐波与包络。"""
     import math
@@ -487,6 +538,61 @@ def main():
                   "names": [t["name"] for t in r.get("tracks", [])]})
     else:
         print("    （未装真实乐器库，跳过真乐器相关断言）")
+
+    print("== 一键智能配乐（原曲分析 + 自动伴奏）==")
+    groove = make_groove(os.path.join(TMP, "groove100.wav"))
+    code, rg = jreq("/api/tracks?name=groove100", "POST", open(groove, "rb").read(), ctype="audio/wav")
+    check("鼓点素材导入成功", code == 200 and rg.get("ok"), rg)
+    gid = (rg.get("track") or {}).get("id")
+    if gid:
+        code, ra = jreq("/api/song_analysis", "POST", {"trackId": gid})
+        an = ra.get("analysis") or {}
+        check("原曲分析 200", code == 200 and bool(an.get("bpm")), ra)
+        check("速度识别（100 BPM ±2）", abs(float(an.get("bpm") or 0) - 100.0) <= 2.0, an.get("bpm"))
+        check("能定出第一小节位置", 0.0 <= float(an.get("beatOffset", -1)) < 3.0, an.get("beatOffset"))
+        check("调性与和弦循环有结果", bool(an.get("key")) and len(an.get("loop") or []) >= 2,
+              {"key": an.get("key"), "loop": an.get("loop")})
+        check("段落划分有结果", len(an.get("sections") or []) >= 1, an.get("sections"))
+        check("和弦表长度等于小节数", len(an.get("chords") or []) == int(an.get("bars") or -1),
+              {"chords": len(an.get("chords") or []), "bars": an.get("bars")})
+        code, rc = jreq("/api/song_analysis", "POST", {"trackId": gid})
+        check("第二次分析走缓存（有 elapsed）", code == 200 and float(rc.get("elapsed", 99)) < 3.0, rc.get("elapsed"))
+
+        code, rs = jreq("/api/autoscore", "POST", {
+            "trackId": gid, "analysis": an, "genre": "pop", "levelDb": -12,
+            "parts": {"drums": True, "bass": True, "chords": True, "arp": False,
+                      "pad": False, "lead": False},
+        })
+        tr = rs.get("track") or {}
+        meta = rs.get("meta") or {}
+        check("智能配乐 200 且产出 1 条轨", code == 200 and tr.get("kind") == "autoscore", rs)
+        check("配乐轨从第一小节开始铺", abs(float(tr.get("start", -1)) - float(an.get("beatOffset", -2))) < 0.05,
+              {"start": tr.get("start"), "offset": an.get("beatOffset")})
+        check("配乐轨长度贴近原曲", abs(float(tr.get("duration") or 0) - float(an.get("duration") or 0)) < 0.5,
+              {"d": tr.get("duration"), "src": an.get("duration")})
+        check("配乐只是伴奏电平（不盖原曲）", -30.0 <= float(meta.get("levelDb") or 0) <= 0.0, meta.get("levelDb"))
+        check("循环小节数与和弦循环一致", int(meta.get("loopBars") or 0) == int(an.get("loopBars") or 0), meta)
+        code, rs2 = jreq("/api/autoscore", "POST", {
+            "trackId": gid, "analysis": an,
+            "parts": {"drums": False, "bass": True, "chords": False, "arp": False,
+                      "pad": False, "lead": False},
+        })
+        check("只加贝斯也能出（缓存 loop 复用）", code == 200 and rs2.get("ok"), rs2)
+        for x in (rs.get("track") or {}, rs2.get("track") or {}):
+            if x.get("id"):
+                jreq("/api/tracks/" + x["id"], "DELETE")
+
+        code, rn = jreq("/api/song_analysis", "POST", {"trackId": "nope_id"})
+        check("分析不存在的轨返回 404", code == 404, code)
+        code, rb = jreq("/api/autoscore", "POST", {
+            "trackId": gid, "analysis": {"bpm": 100, "key": "C", "scale": "major",
+                                         "loopBars": 4, "loop": ["I"], "duration": 5,
+                                         "beatOffset": 0, "sections": []},
+            "parts": {"drums": False, "bass": False, "chords": False, "arp": False,
+                      "pad": False, "lead": False},
+        })
+        check("一个声部都不选时明确报错（400 不崩）", code == 400, code)
+        jreq("/api/tracks/" + gid, "DELETE")
 
     print("== 母带人味链 ==")
     _, caps = jreq("/api/caps")

@@ -23,6 +23,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer, project, samples, tags, tune as tunemod  # noqa: E402
+from engine import analysis as an_mod, autoscore as autoscore_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
 
 try:
@@ -322,6 +323,11 @@ class Api(BaseHTTPRequestHandler):
             elif p == "/api/arrange":
                 with WRITE_LOCK:
                     self._arrange(self._payload())
+            elif p == "/api/song_analysis":
+                self._song_analysis(self._payload())
+            elif p == "/api/autoscore":
+                with WRITE_LOCK:
+                    self._autoscore(self._payload())
             elif p == "/api/tune":
                 with WRITE_LOCK:
                     self._tune(self._payload())
@@ -595,6 +601,89 @@ class Api(BaseHTTPRequestHandler):
                     "meta": {k: res[k] for k in ("bpm", "bars", "genre", "key", "scale",
                                                  "humanize", "instruments")},
                     "elapsed": round(time.time() - t0, 2)})
+
+    # ------------------------------------------------------------ 智能配乐
+    def _song_analysis(self, payload: dict):
+        """分析一条音轨的 速度/拍位/调性/和弦循环/段落，结果缓存到 data/analysis/。"""
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        t0 = time.time()
+        cache_dir = os.path.join(project.DATA, "analysis")
+        os.makedirs(cache_dir, exist_ok=True)
+        cache = os.path.join(cache_dir, f"{tr['id']}.json")
+        force = bool(payload.get("force"))
+        an = None
+        if not force and os.path.isfile(cache):
+            try:
+                with open(cache, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                if abs(float(cached.get("duration", 0)) - audio_io.duration_of(x, sr)) < 0.2:
+                    an = cached
+            except Exception:
+                an = None
+        if an is None:
+            try:
+                an = an_mod.analyze(x, sr)
+            except ValueError as e:
+                self._err(f"分析失败：{e}", 400)
+                return
+            try:
+                with open(cache, "w", encoding="utf-8") as f:
+                    json.dump(an, f, ensure_ascii=False)
+            except Exception:
+                pass
+        self._json({"ok": True, "trackId": tr["id"], "trackName": tr["name"],
+                    "analysis": an, "elapsed": round(time.time() - t0, 2)})
+
+    def _autoscore(self, payload: dict):
+        """一键智能配乐：分析原曲 → 生成伴奏轨 → 平铺对齐到整首。"""
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        an = payload.get("analysis")
+        if not isinstance(an, dict) or not an.get("bpm"):
+            try:
+                an = an_mod.analyze(x, sr)
+            except ValueError as e:
+                self._err(f"分析失败：{e}", 400)
+                return
+        parts = payload.get("parts")
+        if not isinstance(parts, dict):
+            parts = {}
+        parts = {k: bool(v) for k, v in parts.items() if k in ("drums", "bass", "chords", "arp", "pad", "lead")}
+        genre = str(payload.get("genre") or "pop")
+        level_db = _fnum(payload.get("levelDb"), -10.0, -30.0, 6.0)
+        chorus_db = _fnum(payload.get("chorusDb"), 1.5, -6.0, 6.0)
+        fade_out = _fnum(payload.get("fadeOut"), 2.5, 0.2, 10.0)
+        humanize = _fnum(payload.get("humanize"), 0.35, 0.0, 1.0)
+        timbres = {
+            "chords": payload.get("chordsInst") or "auto",
+            "lead": payload.get("leadInst") or "auto",
+            "pad": payload.get("padInst") or "auto",
+            "bass": payload.get("bassInst") or "auto",
+        }
+        t0 = time.time()
+        try:
+            y, meta = autoscore_mod.build(an, genre=genre, parts=parts, level_db=level_db,
+                                          chorus_db=chorus_db, fade_out=fade_out,
+                                          humanize=humanize, timbres=timbres)
+        except ValueError as e:
+            self._err(f"无法生成配乐：{e}", 400)
+            return
+        fname = f"{project.new_id('as')}.wav"
+        audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
+        state = project.load()
+        state["bpm"] = round(float(meta["bpm"]), 2)
+        new = project.add_track(
+            state, name=f"智能配乐 · {tr['name'][:18]}", file=fname,
+            duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
+            kind="autoscore", color="#C084FC", start=float(meta["start"]))
+        project.save(state)
+        self._json({"ok": True, "track": new, "state": project.load(), "meta": meta,
+                    "analysis": an, "elapsed": round(time.time() - t0, 2)})
 
     # ------------------------------------------------------------ 修音 / 和声
     def _track_audio(self, track_id: str):
