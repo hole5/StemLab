@@ -69,6 +69,20 @@ TIMBRE_LABEL = {
     "guitar": "电吉他",
     "marimba": "马林巴",
     "cello": "大提琴",
+    "sax": "萨克斯",
+    "erhu": "二胡",
+    "tuba": "大号",
+    "steeldrum": "钢鼓",
+    "flute": "长笛",
+    "bass": "电贝斯",
+}
+
+# 各声部的自动挑法（按顺序取第一个装了的）
+AUTO_PICK = {
+    "chords": None,                                  # 走 CHORD_TIMBRE（按风格）
+    "pad": ("cello", "organ", "rhodes", "piano"),
+    "lead": ("flute", "sax", "erhu", "marimba", "steeldrum", "guitar", "epiano", "piano"),
+    "bass": ("bass", "tuba"),
 }
 
 
@@ -282,7 +296,9 @@ def parse_progression(text: str, key_pc: int, scale: list[int]) -> list[list[int
 def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             progression: str, parts: dict[str, bool],
             use_samples: bool = True, humanize: float = 0.35,
-            use_instruments: bool = True, chords_inst: str = "auto") -> dict:
+            use_instruments: bool = True, chords_inst: str = "auto",
+            lead_inst: str = "auto", pad_inst: str = "auto",
+            bass_inst: str = "auto") -> dict:
     key_pc = NOTES.get(key, 0)
     scale = SCALES.get(scale_name, SCALES["major"])
     pat = PATTERNS.get(genre, PATTERNS["pop"])
@@ -306,12 +322,23 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         try:
             from . import instruments as _ins
             for iid in ("piano", "bass", "guitar", "drums",
-                        "epiano", "rhodes", "organ", "cello", "marimba", "flute"):
+                        "epiano", "rhodes", "organ", "cello", "marimba", "flute",
+                        "sax", "erhu", "tuba", "steeldrum"):
                 got = _ins.get(iid)
                 if got:
                     ins[iid] = got
         except Exception:
             ins = {}
+
+    def _pick_id(choice: str, slot: str) -> str | None:
+        """用户指定的音色（装了才用）→ 该声部的自动候选链 → 随便有哪个就用哪个。"""
+        c = (choice or "auto").strip()
+        if c and c != "auto" and c in ins:
+            return c
+        for iid in (AUTO_PICK.get(slot) or ()):
+            if iid in ins:
+                return iid
+        return None
 
     # 和弦用哪件乐器：用户选了就用（没装自动退回），没选按风格
     chord_id = (chords_inst or "auto").strip()
@@ -319,9 +346,10 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         chord_id = CHORD_TIMBRE.get(genre, "piano")
     if chord_id not in ins:
         chord_id = "piano" if "piano" in ins else None
-    # 铺底 / 旋律也各挑一件：没有弦乐就用风琴，没有长笛就用马林巴
-    pad_id = next((i for i in ("cello", "organ", "rhodes", "piano") if i in ins), None)
-    lead_id = next((i for i in ("flute", "marimba", "guitar", "epiano", "piano") if i in ins), None)
+    # 铺底 / 旋律 / 低音也各有自动挑法与手选
+    pad_id = _pick_id(pad_inst, "pad")
+    lead_id = _pick_id(lead_inst, "lead")
+    bass_id = _pick_id(bass_inst, "bass")
 
     kick, snare, hat, hat_o, clap = _kick(), _snare(), _hat(False), _hat(True), _clap()
     src = {}
@@ -393,6 +421,19 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         except Exception:
             return None
 
+    def fit(inst_id: str | None, midi: float) -> float:
+        """把音高挪进这件乐器的采样音域（长笛 60–96、大提琴 24–77、大号更低…），
+        越界就整体移八度，避免变速采样把音色拉得不像话。"""
+        inst = ins.get(inst_id or "")
+        if not inst:
+            return midi
+        lo, hi = inst.keys
+        while midi < lo:
+            midi += 12
+        while midi > hi:
+            midi -= 12
+        return midi
+
     for b in range(bars):
         t0 = b * bar_dur
         chord = prog[b % len(prog)]
@@ -437,12 +478,15 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                     put(tracks["drums"], t0 + s * step + jit(0.010),
                         sig, 1.12 - 0.15 * i, pan=0.0)
 
-        # ---- 贝斯
+        # ---- 贝斯（电贝斯 / 大号，按音色选择）
         if parts.get("bass", True):
             for s in pat["bass"]:
                 octave = 12 if (s in (10, 14) and genre in ("pop", "lofi")) else 0
                 midi = root + octave
-                sig = play("bass", midi, vel(100, 14), step * 3.6, 0.85, spread=7)
+                if bass_id == "tuba":
+                    midi = max(28, min(60, midi))     # 大号音域低，别飞出可用区
+                midi = fit(bass_id, midi)
+                sig = play(bass_id or "bass", midi, vel(100, 14), step * 3.6, 0.85, spread=7)
                 if sig is None and use_samples:
                     try:
                         from . import samples as _smp
@@ -488,16 +532,20 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         # ---- 弦乐 / 风琴铺底：整小节长音（靠样本 loop 点延长），垫在下面补厚度
         if parts.get("pad", False):
             low = [n - 12 for n in chord[:2]] + [chord[0] + 7 - 12]
+            # 大提琴/管风琴/Rhodes/钢琴本来就是铺底音色，0.42 够；
+            # 萨克斯/二胡/长笛这类主奏乐器拿来当铺底会明显偏薄，抬一点电平补回来
+            pad_gain = 0.42 if pad_id in (None, "cello", "organ", "rhodes", "piano") else 0.90
             for i, midi in enumerate(low):
                 midi = max(36, min(84, midi))
-                sig = play(pad_id, midi, vel(74, 10), bar_dur * 1.02, 0.42, spread=4) \
+                midi = fit(pad_id, midi)
+                sig = play(pad_id, midi, vel(74, 10), bar_dur * 1.02, pad_gain, spread=4) \
                     if pad_id else None
                 if sig is None:
                     sig = _pad_note(midi, bar_dur * 1.0) * np.float32(0.55)
                 put(tracks["pad"], t0 + i * 0.012, sig, 0.55,
                     pan=(-0.25 if i % 2 == 0 else 0.25))
 
-        # ---- 旋律线：和弦音 + 经过音，落在强拍附近，长笛 / 马林巴轮着用
+        # ---- 旋律线：和弦音 + 经过音，落在强拍附近（长笛 / 萨克斯 / 二胡 / 马林巴按选择）
         if parts.get("lead", False):
             top = [n + 12 for n in chord]
             top = [n if n <= 84 else n - 12 for n in top]
@@ -507,6 +555,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 midi = top[shape[k % len(shape)] % len(top)]
                 if k % 4 == 3:                          # 每四拍补一个经过音
                     midi += 2 if genre != "rock" else -2
+                midi = fit(lead_id, midi)
                 dur_note = step * (5.2 if genre == "ballad" else 3.2)
                 sig = play(lead_id, midi, vel(92, 14), dur_note, 0.55, spread=5) \
                     if lead_id else None

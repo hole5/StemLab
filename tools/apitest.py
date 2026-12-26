@@ -461,6 +461,27 @@ def main():
         })
         check("和弦音色可指定（piano）", code == 200 and "piano" in (r.get("meta", {}).get("instruments") or []),
               r.get("meta", {}).get("instruments"))
+
+        # 配音常用音色：旋律/低音/铺底都能手选（装了才测）
+        for slot_key, slot_field, inst_id in (("旋律", "leadInst", "erhu"),
+                                             ("低音", "bassInst", "tuba"),
+                                             ("铺底", "padInst", "sax")):
+            if inst_id not in ids:
+                print(f"    （未装 {inst_id}，跳过{slot_key}音色断言）")
+                continue
+            code, r = jreq("/api/arrange", "POST", {
+                "bpm": 96, "key": "C", "scale": "minor", "genre": "pop", "bars": 2,
+                "progression": "i-VI", "humanize": 0.4, "useInstruments": True,
+                slot_field: inst_id,
+                "parts": {"drums": False, "bass": slot_field == "bassInst",
+                          "chords": False, "arp": False,
+                          "pad": slot_field == "padInst",
+                          "lead": slot_field == "leadInst"},
+            })
+            used = r.get("meta", {}).get("instruments") or []
+            ok = code == 200 and inst_id in used and len(r.get("tracks", [])) == 1
+            check(f"{slot_key}音色可指定（{inst_id}）", ok, {"used": used,
+                  "names": [t["name"] for t in r.get("tracks", [])]})
     else:
         print("    （未装真实乐器库，跳过真乐器相关断言）")
 

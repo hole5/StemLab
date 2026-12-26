@@ -21,6 +21,10 @@
 | **karoryfer-bigcat.cello** | 大提琴（弓奏 / 拨奏 / 断奏） | **CC0-1.0** | `python tools\fetch_instruments.py cello` |
 | **Terkelsen.Marimba** | 马林巴采样 | **CC0-1.0** | `python tools\fetch_instruments.py marimba` |
 | **Ixox.Flute** | 长笛采样 | **CC0-1.0** | `python tools\fetch_instruments.py flute` |
+| **Karoryfer Bear Sax** | 萨克斯独奏（单音/双音） | **CC0-1.0** | `python tools\fetch_instruments.py sax` |
+| **aliexpress-erhu** | 二胡（长音/短音/顿弓/靠指板） | **CC0-1.0**（sfzinstruments 社区） | `python tools\fetch_instruments.py erhu` |
+| **Karoryfer War Tuba** | 大号（Sousaphone） | **CC0-1.0** | `python tools\fetch_instruments.py tuba` |
+| **jlearman SteelDrum** | C 调中音钢鼓 | **Unlicense / CC0** | `python tools\fetch_instruments.py steeldrum` |
 | **ACE-Step 1.5**（可选，未内置） | 生成式伴奏 | Apache-2.0 | 自行按 `docs/ACE-Step接入.md` 接入 |
 
 ## GPL 说明（重要）
@@ -34,5 +38,5 @@ ffmpeg 以独立可执行文件、通过命令行/管道调用的方式使用，
 
 ## 采样库与音频内容
 
-`fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **1.3 GB**（按需单个装，比如只要电钢和大提琴约 200 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
+`fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **2.0 GB**（按需单个装，比如只加萨克斯 + 二胡约 220 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
 仓库内不含任何商业音源、商业歌曲或用户上传音频。

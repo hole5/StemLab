@@ -466,6 +466,9 @@ async function runArrange() {
       humanize: parseFloat($('#arrHum').value || '0.35'),
       useInstruments: arrSource === 'sample' && !!(caps.instruments && caps.instruments.length),
       chordsInst: ($('#arrTimbre') && $('#arrTimbre').value) || 'auto',
+      leadInst: ($('#arrLeadTimbre') && $('#arrLeadTimbre').value) || 'auto',
+      padInst: ($('#arrPadTimbre') && $('#arrPadTimbre').value) || 'auto',
+      bassInst: ($('#arrBassTimbre') && $('#arrBassTimbre').value) || 'auto',
     });
     S = r.state;
     for (const t of r.tracks) {
@@ -1991,7 +1994,7 @@ function buildSelects() {
       il.innerHTML = '真实乐器：' + list.map((i) =>
         `<strong>${esc(i.id)}</strong> ${i.samples} 个采样 / ${i.vel_layers || '?'} 层力度`
         + ` · 音域 ${i.keys[0]}–${i.keys[1]}`).join(' · ');
-      il.title = '多层力度 + round-robin 轮换采样；和弦/贝斯/琶音/铺底/旋律都优先用它们';
+      il.title = '多层力度 + round-robin 轮换采样；和弦/贝斯/琶音/铺底/旋律都优先用它们，四组音色下拉可指定具体乐器';
     }
   }
 }

@@ -167,7 +167,7 @@
     </section>
 
     <section class="panel" data-panel="arrange">
-      <p class="panel-desc">按速度、调性和和弦走向生成鼓组、贝斯、和弦铺底、琶音，可再加<b>弦乐铺底</b>与<b>旋律线</b>。<b>每个声部都优先用真实乐器库</b>（真实原声套鼓 36 层力度 + 4 路轮换；和弦音色可选钢琴 / Wurlitzer 电钢 / Rhodes / 管风琴 / 吉他 / 马林巴 / 大提琴；铺底用大提琴长音、旋律用长笛或马林巴），"演奏感"越大，时值/力度/音高的偏差越像真人演奏。生成后就是普通音轨，可任意调音量、声像、裁剪。</p>
+      <p class="panel-desc">按速度、调性和和弦走向生成鼓组、贝斯、和弦铺底、琶音，可再加<b>弦乐铺底</b>与<b>旋律线</b>。<b>每个声部都优先用真实乐器库（14 件）</b>：真实原声套鼓 36 层力度 + 4 路轮换；和弦可选钢琴 / Wurlitzer 电钢 / Rhodes / 管风琴 / 吉他 / 马林巴 / 大提琴 / 萨克斯 / 二胡 / 钢鼓；铺底用大提琴长音、旋律用长笛·萨克斯·二胡·钢鼓、低音用电贝斯或大号。"演奏感"越大，时值/力度/音高的偏差越像真人演奏。生成后就是普通音轨，可任意调音量、声像、裁剪。</p>
       <div class="grid2">
         <label class="field"><span>风格</span><select id="arrGenre"></select></label>
         <label class="field"><span>小节数</span><input id="arrBars" type="number" min="1" max="64" value="8"></label>
@@ -200,8 +200,38 @@
           <option value="guitar">电吉他</option>
           <option value="marimba">马林巴</option>
           <option value="cello">大提琴</option>
+          <option value="sax">萨克斯</option>
+          <option value="erhu">二胡</option>
+          <option value="steeldrum">钢鼓</option>
+          <option value="flute">长笛</option>
         </select>
       </div>
+      <div class="grid2">
+        <label class="field"><span>铺底音色</span><select id="arrPadTimbre">
+          <option value="auto">自动</option>
+          <option value="cello">大提琴</option>
+          <option value="organ">管风琴</option>
+          <option value="rhodes">电钢 · Rhodes</option>
+          <option value="sax">萨克斯</option>
+          <option value="erhu">二胡</option>
+        </select></label>
+        <label class="field"><span>旋律音色</span><select id="arrLeadTimbre">
+          <option value="auto">自动</option>
+          <option value="flute">长笛</option>
+          <option value="sax">萨克斯</option>
+          <option value="erhu">二胡</option>
+          <option value="marimba">马林巴</option>
+          <option value="steeldrum">钢鼓</option>
+          <option value="guitar">电吉他</option>
+          <option value="epiano">电钢 · Wurlitzer</option>
+          <option value="piano">原声钢琴</option>
+        </select></label>
+      </div>
+      <label class="field"><span>低音音色</span><select id="arrBassTimbre">
+        <option value="auto">自动（电贝斯）</option>
+        <option value="bass">电贝斯</option>
+        <option value="tuba">大号</option>
+      </select></label>
       <div class="field"><span>生成声部</span>
         <div class="chips" id="arrParts">
           <label class="chip"><input type="checkbox" value="drums" checked><span>鼓组</span></label>

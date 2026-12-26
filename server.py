@@ -562,13 +562,17 @@ class Api(BaseHTTPRequestHandler):
         humanize = _fnum(payload.get("humanize"), 0.35, 0.0, 1.0)
         use_instruments = bool(payload.get("useInstruments", True))
         chords_inst = str(payload.get("chordsInst") or "auto")
+        lead_inst = str(payload.get("leadInst") or "auto")
+        pad_inst = str(payload.get("padInst") or "auto")
+        bass_inst = str(payload.get("bassInst") or "auto")
 
         t0 = time.time()
         try:
             res = arranger.arrange(bpm, key, scale, genre, bars, progression, parts,
                                    use_samples=bool(payload.get("useSamples", True)),
                                    humanize=humanize, use_instruments=use_instruments,
-                                   chords_inst=chords_inst)
+                                   chords_inst=chords_inst, lead_inst=lead_inst,
+                                   pad_inst=pad_inst, bass_inst=bass_inst)
         except ValueError as e:
             self._err(f"无法生成编曲：{e}", 400)
             return

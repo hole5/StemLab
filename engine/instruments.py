@@ -53,12 +53,18 @@ PRIMARY = {
     "cello": ("01- Bowed (velocity layer).sfz",),
     "marimba": ("Terkelsen's Marimba.sfz",),
     "flute": ("Ixox Flute.sfz",),
+    # 第三批（配音 / 配乐常用）
+    "sax": ("2-solo-poly.sfz",),
+    "erhu": ("02-erhu_long.sfz", "01-erhu_keyswitch.sfz"),
+    "tuba": ("2-solo-poly.sfz",),
+    "steeldrum": ("jSteelDrum.sfz", "jSteelDrum-noxfade.sfz"),
 }
 
 # 各库录制电平差异较大，这里给一个固定补偿，让编曲里各类乐器音量齐平（实测标定值）
 LIB_TRIM = {"piano": 1.0, "bass": 2.1, "guitar": 1.6, "drums": 1.0,
             "epiano": 1.5, "rhodes": 0.9, "organ": 1.2, "cello": 2.2,
-            "marimba": 1.25, "flute": 0.85}
+            "marimba": 1.25, "flute": 0.85,
+            "sax": 2.2, "erhu": 3.2, "tuba": 0.9, "steeldrum": 0.8}
 
 # 力度曲线已经录在样本里（vl1 就是轻打），再乘一遍会把弱奏压死
 NO_VEL_CURVE = {"drums"}

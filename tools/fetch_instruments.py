@@ -17,12 +17,16 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
 import re
 import shutil
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -102,6 +106,35 @@ LIBS = [
         "license": "CC0-1.0（Xavier Hosxe，Ixox）",
         "why": "长笛，用来在中高频加一条旋律线",
     },
+    # ---- 第三批：配音 / 配乐常用（萨克斯 / 二胡 / 大号 / 钢鼓）
+    {
+        "id": "sax",
+        "repo": "sfzinstruments/karoryfer.bear-sax",
+        "sfz": "Programs/2-solo-poly.sfz",
+        "license": "CC0-1.0（Karoryfer Samples，Bear Sax）",
+        "why": "萨克斯独奏（单音/双音两套），爵士、都市、悬疑配乐的主旋律音色",
+    },
+    {
+        "id": "erhu",
+        "repo": "sfzinstruments/aliexpress-erhu",
+        "sfz": "Programs/02-erhu_long.sfz",
+        "license": "CC0-1.0（sfzinstruments 社区）",
+        "why": "二胡长音（另有短音/顿弓/靠指板音色），国风与悲情段落的旋律",
+    },
+    {
+        "id": "tuba",
+        "repo": "sfzinstruments/karoryfer.war-tuba",
+        "sfz": "Programs/2-solo-poly.sfz",
+        "license": "CC0-1.0（Karoryfer Samples，War Tuba）",
+        "why": "大号（Sousaphone），低沉铜管，做紧张/气势段落的低音线条",
+    },
+    {
+        "id": "steeldrum",
+        "repo": "sfzinstruments/jlearman.SteelDrum",
+        "sfz": "jSteelDrum.sfz",
+        "license": "Unlicense / CC0（Jeff Learman）",
+        "why": "钢鼓（C 调中音），明亮的热带/轻快点缀音色",
+    },
 ]
 
 # 套鼓只装这几件、这几支麦（整库 1.4 GB 有 7 支麦，Overhead 一支就够编曲用）
@@ -136,25 +169,49 @@ def _human(n: float) -> str:
 
 
 def download(repo: str, dst_dir: str) -> None:
-    url = f"https://codeload.github.com/{repo}/zip/refs/heads/master"
-    print(f"    下载 {repo} …")
-    req = urllib.request.Request(url, headers=UA)
-    buf = io.BytesIO()
-    with urllib.request.urlopen(req, timeout=120) as r:
-        total = int(r.headers.get("Content-Length") or 0)
-        got = 0
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            buf.write(chunk)
-            got += len(chunk)
-            if total:
-                print(f"\r    {_human(got)} / {_human(total)}  {got * 100 // total:3d}%", end="")
-    print()
-    buf.seek(0)
-    with zipfile.ZipFile(buf) as z:
-        z.extractall(dst_dir)
+    """下 zip 解到 dst_dir。默认分支 master / main 都试；
+    直接落盘（不打进内存），这样日志里能看到进度、中途断了也不至于全白下。"""
+    last_err: Exception | None = None
+    zpath = os.path.join(tempfile.gettempdir(), f"stemlab_dl_{repo.split('/')[-1]}.zip")
+    for branch in ("master", "main"):
+        url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
+        print(f"    下载 {repo}@{branch} …", flush=True)
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(url, headers=UA)
+                with urllib.request.urlopen(req, timeout=180) as r, open(zpath, "wb") as fh:
+                    total = int(r.headers.get("Content-Length") or 0)
+                    got = 0
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        got += len(chunk)
+                        if total and got % (8 << 20) < (1 << 20):
+                            print(f"    {_human(got)} / {_human(total)}  {got * 100 // total:3d}%",
+                                  flush=True)
+                print(f"    已下载 {_human(os.path.getsize(zpath))}", flush=True)
+                with zipfile.ZipFile(zpath) as z:
+                    z.extractall(dst_dir)
+                os.remove(zpath)
+                return
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    last_err = e
+                    break
+                last_err = e
+                print(f"    HTTP {e.code}，重试 {attempt + 1}/3 …", flush=True)
+            except Exception as e:
+                last_err = e
+                print(f"    {type(e).__name__}: {e}；重试 {attempt + 1}/3 …", flush=True)
+            time.sleep(2)
+    if os.path.isfile(zpath):
+        try:
+            os.remove(zpath)
+        except OSError:
+            pass
+    raise SystemExit(f"下载失败：{repo} — {last_err}")
 
 
 def convert_flac(folder: str) -> tuple[int, int]:
@@ -203,6 +260,123 @@ def _http(url: str, timeout: int = 90) -> bytes:
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def _api_json(url: str) -> dict:
+    """GitHub API 取 JSON。大仓库的 tree 列表偶尔 IncompleteRead，这里带重试和分块读。"""
+    last: Exception | None = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={**UA, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                buf = io.BytesIO()
+                while True:
+                    chunk = r.read(1 << 16)
+                    if not chunk:
+                        break
+                    buf.write(chunk)
+            return json.loads(buf.getvalue().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise
+            last = e
+        except Exception as e:
+            last = e
+        time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError("api 取数失败")
+
+
+RAW_KEEP_EXT = (".sfz", ".wav", ".flac", ".txt", ".md")
+RAW_SKIP_DIRS = ("gui/", "presets/", "samples/legato")   # GUI 图、Sforzando 预设不需要
+
+
+def install_raw(lib: dict, force: bool = False) -> bool:
+    """逐文件走 raw.githubusercontent.com 下载（zip 走不通 / 被限速时的兜底）。
+
+    codeload.github.com 有时候连不上或几 KB/s，raw 反而稳定；文件级的进度也更好看。
+    已经下过的文件会跳过，所以断了重跑能接着下。
+    """
+    import concurrent.futures as cf
+
+    dst = os.path.join(LIB, lib["id"])
+    if force and os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst, exist_ok=True)
+
+    tree = None
+    for branch in ("master", "main"):
+        try:
+            tree = _api_json(f"https://api.github.com/repos/{lib['repo']}/git/trees/{branch}?recursive=1")
+            break
+        except Exception as e:
+            print(f"    列目录 {branch} 失败：{e}", flush=True)
+    if not tree:
+        raise SystemExit(f"列目录失败：{lib['repo']}")
+
+    blobs = []
+    for t in tree.get("tree", []):
+        if t.get("type") != "blob":
+            continue
+        p = t["path"]
+        low = p.lower()
+        if not low.endswith(RAW_KEEP_EXT):
+            continue
+        if any(low.startswith(d) or f"/{d}" in low for d in RAW_SKIP_DIRS):
+            continue
+        blobs.append((p, t.get("size") or 0))
+    if not blobs:
+        raise SystemExit(f"仓库里没有可用的 sfz/采样：{lib['repo']}")
+    total = sum(s for _p, s in blobs)
+    print(f"    逐文件下载 {len(blobs)} 个（{_human(total)}）…", flush=True)
+
+    done = [0, 0]        # 完成字节 / 完成个数
+    lock = __import__("threading").Lock()
+
+    def grab(item):
+        p, size = item
+        local = os.path.join(dst, p.replace("/", os.sep))
+        if os.path.isfile(local) and os.path.getsize(local) == size:
+            with lock:
+                done[0] += size
+                done[1] += 1
+            return
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        url = f"https://raw.githubusercontent.com/{lib['repo']}/master/{urllib.parse.quote(p)}"
+        last = None
+        for _attempt in range(3):
+            try:
+                data = _http(url, timeout=120)
+                break
+            except Exception as e:
+                last = e
+                time.sleep(1.5)
+        else:
+            raise SystemExit(f"下载失败 {p}: {last}")
+        with open(local, "wb") as fh:
+            fh.write(data)
+        with lock:
+            done[0] += len(data)
+            done[1] += 1
+            if done[1] % 20 == 0 or done[1] == len(blobs):
+                pct = done[0] * 100 // max(1, total)
+                print(f"    {done[1]}/{len(blobs)}  {_human(done[0])}/{_human(total)}  {pct}%",
+                      flush=True)
+
+    with cf.ThreadPoolExecutor(max_workers=16) as ex:
+        list(ex.map(grab, blobs))
+
+    n_conv, n_bad = convert_flac(dst)
+    n_sfz = rewrite_sfz(dst)
+    size = sum(os.path.getsize(os.path.join(dp, f))
+               for dp, _dn, fs in os.walk(dst) for f in fs)
+    with open(os.path.join(dst, "CREDITS.txt"), "w", encoding="utf-8") as fh:
+        fh.write(f"{lib['id']} — {lib['why']}\n"
+                 f"来源：https://github.com/{lib['repo']}\n"
+                 f"授权：{lib['license']}\n"
+                 f"处理：StemLab tools/fetch_instruments.py（逐文件 raw 下载 + FLAC→24bit WAV）\n")
+    print(f"  [完成] {lib['id']:7s} {_human(size):>9s}  FLAC→WAV {n_conv} 个"
+          f"{f'（失败 {n_bad}）' if n_bad else ''}  改写 sfz {n_sfz} 个", flush=True)
+    return True
 
 
 def _parse_map(txt: str) -> list[dict]:
@@ -340,16 +514,26 @@ def install_drums(lib: dict, force: bool = False) -> bool:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def install(lib: dict, force: bool = False) -> bool:
+def install(lib: dict, force: bool = False, raw: bool = False) -> bool:
     if lib.get("sparse"):
         return install_drums(lib, force)
+    if raw:
+        return install_raw(lib, force)
     dst = os.path.join(LIB, lib["id"])
     if os.path.isdir(dst) and not force:
         print(f"  [跳过] {lib['id']} 已存在（--force 重装）")
         return True
     tmp = tempfile.mkdtemp(prefix="stemlab_inst_")
     try:
-        download(lib["repo"], tmp)
+        try:
+            download(lib["repo"], tmp)
+        except SystemExit as e:
+            # codeload 连不上/被限速时，退回逐文件 raw 下载
+            print(f"    zip 下载失败（{e}），改走逐文件下载 …", flush=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+            if lib.get("sfz"):
+                return install_raw(lib, force)
+            raise
         # zip 解出来会有一层 <repo>-master
         inner = [os.path.join(tmp, d) for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
         src = inner[0] if len(inner) == 1 else tmp
@@ -380,6 +564,7 @@ def main() -> int:
             print(f"         {lib['why']}  （sfz: {lib['sfz']}）")
         return 0
     force = "--force" in args
+    raw_mode = "--raw" in args
     want = [a for a in args if not a.startswith("-")]
     libs = [l for l in LIBS if not want or l["id"] in want]
     if not libs:
@@ -389,7 +574,10 @@ def main() -> int:
     print(f"装到 {LIB}")
     for lib in libs:
         print(f"[{lib['id']}] {lib['why']}")
-        install(lib, force)
+        try:
+            install(lib, force, raw=raw_mode)
+        except SystemExit as e:
+            print(f"  [失败] {lib['id']}：{e}（跳过，继续下一个）", flush=True)
     print("\n完成。刷新界面（或重启服务）后，「AI 编曲」会优先用这些真实乐器。")
     return 0
 
