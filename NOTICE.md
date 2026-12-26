@@ -25,6 +25,9 @@
 | **aliexpress-erhu** | 二胡（长音/短音/顿弓/靠指板） | **CC0-1.0**（sfzinstruments 社区） | `python tools\fetch_instruments.py erhu` |
 | **Karoryfer War Tuba** | 大号（Sousaphone） | **CC0-1.0** | `python tools\fetch_instruments.py tuba` |
 | **jlearman SteelDrum** | C 调中音钢鼓 | **Unlicense / CC0** | `python tools\fetch_instruments.py steeldrum` |
+| **Karoryfer Cithara Barbarica** | 中世纪十弦里拉琴（金属弦） | **CC0-1.0** | `python tools\fetch_instruments.py cithara` |
+| **ganjo** | 六弦班卓琴（itsclipping） | **CC0-1.0** | `python tools\fetch_instruments.py ganjo` |
+| **Karoryfer Squidpipes** | 风笛（含持续低音 drone） | **CC0-1.0** | `python tools\fetch_instruments.py squidpipes` |
 | **ACE-Step 1.5**（可选，未内置） | 生成式伴奏 | Apache-2.0 | 自行按 `docs/ACE-Step接入.md` 接入 |
 
 ## GPL 说明（重要）
@@ -38,5 +41,5 @@ ffmpeg 以独立可执行文件、通过命令行/管道调用的方式使用，
 
 ## 采样库与音频内容
 
-`fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **2.0 GB**（按需单个装，比如只加萨克斯 + 二胡约 220 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
+`fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **2.3 GB**（按需单个装，比如只加萨克斯 + 二胡约 220 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
 仓库内不含任何商业音源、商业歌曲或用户上传音频。

@@ -135,6 +135,27 @@ LIBS = [
         "license": "Unlicense / CC0（Jeff Learman）",
         "why": "钢鼓（C 调中音），明亮的热带/轻快点缀音色",
     },
+    {
+        "id": "cithara",
+        "repo": "sfzinstruments/cithara-barbarica",
+        "sfz": "Programs/02-cithara_barbarica_finger.sfz",
+        "license": "CC0-1.0（Karoryfer Samples，Cithara Barbarica）",
+        "why": "中世纪十弦里拉琴（金属弦，手指拨），异域/古风/悬疑场景的拨弦色彩",
+    },
+    {
+        "id": "ganjo",
+        "repo": "sfzinstruments/ganjo",
+        "sfz": "ganjo.sfz",
+        "license": "CC0-1.0（itsclipping）",
+        "why": "六弦班卓琴（banjo/guitjo），民谣、乡村、西部片的颗粒拨弦",
+    },
+    {
+        "id": "squidpipes",
+        "repo": "sfzinstruments/karoryfer.squidpipes",
+        "sfz": "Programs/01-squidpipes.sfz",
+        "license": "CC0-1.0（Karoryfer Samples，Squidpipes）",
+        "why": "风笛（带持续低音 drone），凯尔特/战歌/异教氛围的独奏管乐",
+    },
 ]
 
 # 套鼓只装这几件、这几支麦（整库 1.4 GB 有 7 支麦，Overhead 一支就够编曲用）

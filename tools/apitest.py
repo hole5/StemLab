@@ -465,7 +465,10 @@ def main():
         # 配音常用音色：旋律/低音/铺底都能手选（装了才测）
         for slot_key, slot_field, inst_id in (("旋律", "leadInst", "erhu"),
                                              ("低音", "bassInst", "tuba"),
-                                             ("铺底", "padInst", "sax")):
+                                             ("铺底", "padInst", "sax"),
+                                             ("旋律", "leadInst", "cithara"),
+                                             ("和弦", "chordsInst", "ganjo"),
+                                             ("旋律", "leadInst", "squidpipes")):
             if inst_id not in ids:
                 print(f"    （未装 {inst_id}，跳过{slot_key}音色断言）")
                 continue
@@ -474,7 +477,7 @@ def main():
                 "progression": "i-VI", "humanize": 0.4, "useInstruments": True,
                 slot_field: inst_id,
                 "parts": {"drums": False, "bass": slot_field == "bassInst",
-                          "chords": False, "arp": False,
+                          "chords": slot_field == "chordsInst", "arp": False,
                           "pad": slot_field == "padInst",
                           "lead": slot_field == "leadInst"},
             })

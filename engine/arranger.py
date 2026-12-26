@@ -74,6 +74,9 @@ TIMBRE_LABEL = {
     "tuba": "大号",
     "steeldrum": "钢鼓",
     "flute": "长笛",
+    "cithara": "中世纪里拉琴",
+    "ganjo": "班卓琴",
+    "squidpipes": "风笛",
     "bass": "电贝斯",
 }
 
@@ -81,7 +84,8 @@ TIMBRE_LABEL = {
 AUTO_PICK = {
     "chords": None,                                  # 走 CHORD_TIMBRE（按风格）
     "pad": ("cello", "organ", "rhodes", "piano"),
-    "lead": ("flute", "sax", "erhu", "marimba", "steeldrum", "guitar", "epiano", "piano"),
+    "lead": ("flute", "sax", "erhu", "marimba", "steeldrum", "ganjo", "guitar",
+             "squidpipes", "cithara", "epiano", "piano"),
     "bass": ("bass", "tuba"),
 }
 
@@ -323,7 +327,8 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             from . import instruments as _ins
             for iid in ("piano", "bass", "guitar", "drums",
                         "epiano", "rhodes", "organ", "cello", "marimba", "flute",
-                        "sax", "erhu", "tuba", "steeldrum"):
+                        "sax", "erhu", "tuba", "steeldrum",
+                        "cithara", "ganjo", "squidpipes"):
                 got = _ins.get(iid)
                 if got:
                     ins[iid] = got
@@ -499,9 +504,11 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         # ---- 和弦铺底（真乐器一击一次，靠样本自己的衰减；音色按风格或用户指定）
         if parts.get("chords", True):
             strum = 0.004 + 0.020 * hum          # 和弦扫弦/手指不同时落下的错位
+            # 拨弦类（班卓 / 里拉 / 马林巴 / 钢鼓 / 吉他）衰减快，RMS 天生比钢琴低 10 dB 左右，抬一点
+            ck_gain = 1.35 if chord_id in ("ganjo", "cithara", "marimba", "steeldrum", "guitar") else 0.85
             for i, midi in enumerate(chord):
                 pan = -0.35 if i % 2 == 0 else 0.35
-                sig = play(chord_id or "piano", midi, vel(88, 16), bar_dur * 0.98, 0.85, spread=6)
+                sig = play(chord_id or "piano", midi, vel(88, 16), bar_dur * 0.98, ck_gain, spread=6)
                 if sig is None:
                     sig = _pad_note(midi, bar_dur * 0.96)
                 put(tracks["chords"], t0 + i * strum + jit(0.004), sig, 0.62, pan=pan)

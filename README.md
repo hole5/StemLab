@@ -36,7 +36,7 @@ AI 写歌（Suno、Udio、ACE-Step…）最容易卡在三个地方，StemLab �
 | --- | --- | --- |
 | **导入** | WAV / MP3 / FLAC / M4A / Ogg / AIFF | 原文件交服务端 ffmpeg 解码，**标题·艺术家·专辑·流派·注释·封面一起进工程**；无后缀时按文件头识别格式；统一 24bit / 48k |
 | **分轨** | 快速分轨（DSP 中/侧 + 谐波）与高质量分轨（Demucs `htdemucs`） | 自动探测显卡：CUDA 可用就走 GPU，显存 < 6 GB 自动把 segment 降到 4；面板底部直接显示检测到的显卡与 torch 版本 |
-| **编曲** | 按 BPM、调性、和弦走向生成鼓组 / 贝斯 / 和弦铺底 / 琶音，可再加弦乐铺底 / 旋律线 | **14 件真采样乐器**（钢琴、Wurlitzer 电钢、Rhodes、管风琴、大提琴、长笛、马林巴、萨克斯、二胡、大号、钢鼓、电贝斯、电吉他、原声套鼓），全部 SFZ 多力度分层 + 轮转，长音乐器按 loop 点延长；和弦音色可手选；35% humanize 后可继续调音量、声像、裁剪 |
+| **编曲** | 按 BPM、调性、和弦走向生成鼓组 / 贝斯 / 和弦铺底 / 琶音，可再加弦乐铺底 / 旋律线 | **17 件真采样乐器**（钢琴、Wurlitzer 电钢、Rhodes、管风琴、大提琴、长笛、马林巴、萨克斯、二胡、大号、钢鼓、中世纪里拉琴、班卓琴、风笛、电贝斯、电吉他、原声套鼓），全部 SFZ 多力度分层 + 轮转，长音乐器按 loop 点延长；和弦音色可手选；35% humanize 后可继续调音量、声像、裁剪 |
 | **混音** | 时间线 + 混音台 | 每轨音量 / 声像 / 静音独奏 / 起始位置；四段 EQ、压缩、饱和、延迟、混响（可实时试听，也随导出生效） |
 | **修音 / 和声** | 音高检测 + 网格吸附；自动叠三度 / 五度和声 | 内置，不需要装任何插件 |
 | **成品处理** | 头尾裁剪 → 响度归一 → 结尾淡出 | **先试听再导出**：真渲染「原声 / 处理后」两份 24bit 文件做同位置 A/B，并给出时长、响度、真峰值、结尾判定、最后 10 秒电平曲线 |
@@ -74,6 +74,7 @@ start.bat
 
 ## 最近更新（v1.0 之后）
 
+- **乐器库扩到 17 件**：第四批加入中世纪里拉琴（Cithara Barbarica）、班卓琴（ganjo）、风笛（Squidpipes），三件全 CC0，专供异域/民谣/凯尔特色彩。
 - **乐器库扩到 14 件，专补配音/配乐音色**：新加萨克斯（Bear Sax）、二胡、大号（War Tuba）、钢鼓（全部 CC0 / Unlicense）。
 - **四组音色下拉**：和弦 / 铺底 / 旋律 / 低音各能单独指定乐器（共 14 件里挑），没装的自动退回上一档；音高自动挪进该乐器音域。
 - **下载器更抗网络**：`fetch_instruments.py` 支持 master/main 两个默认分支，zip 连不上时自动改走 `--raw` 逐文件下载（带重试、断点续跑）。
@@ -216,7 +217,7 @@ venv-demucs\Scripts\python.exe -m pip install --force-reinstall torch --index-ur
 
 `engine/arranger.py` 在本机生成真实音频，不联网。三层音源，按"装了什么就用什么"自动降级：
 
-**1. 真实乐器库（装了就用，最高优先）** —— `engine/instruments.py` 读 SFZ 多采样库，一共 14 件：
+**1. 真实乐器库（装了就用，最高优先）** —— `engine/instruments.py` 读 SFZ 多采样库，一共 17 件：
 
 | 乐器 | 库 | 采样 | 力度层 | 音域 | 用在 |
 |---|---|---|---|---|---|
@@ -231,6 +232,9 @@ venv-demucs\Scripts\python.exe -m pip install --force-reinstall torch --index-ur
 | 二胡 | aliexpress-erhu（CC0） | 40 | 1 层 + 2 路轮换 | 50–69 | 旋律（国风 / 悲情段落） |
 | 大号 | Karoryfer War Tuba（CC0） | 1389 | 6 层 | 27–64 | 低音（气势 / 紧张段落） |
 | 钢鼓 | jlearman SteelDrum（Unlicense） | 368 | 2 层 | 0–89 | 点缀 / 热带轻快 |
+| 中世纪里拉琴 | Karoryfer Cithara Barbarica（CC0） | 80 | 多层 + 6 种奏法 | 52–72 | 异域 / 古风 / 悬疑拨弦 |
+| 班卓琴 | ganjo（CC0，itsclipping） | 58 | 2 层 | 38–72 | 民谣 / 乡村 / 西部颗粒感 |
+| 风笛 | Karoryfer Squidpipes（CC0） | 1008 | 长音 + 脏音 | 43–84 | 凯尔特 / 战歌 / 独奏管乐 |
 | 电贝斯 | Karoryfer SwagBass（CC0） | 204 | 3 层 + 4 路 round-robin | 9–72 | 贝斯 |
 | 电吉他 | Karoryfer EmilyGuitar（CC0） | 216 | 4 层 + round-robin | 33–89 | 琶音/分解 |
 | 原声套鼓 | Virtuosity Drums / Overhead 麦（CC0） | 160 | 最多 36 层 + 4 路轮换 | GM 36–51 | 鼓组 |
@@ -241,9 +245,9 @@ venv-demucs\Scripts\python.exe -m pip install --force-reinstall torch --index-ur
 **声部与音色**：编曲可出 6 条轨——鼓组、贝斯、和弦铺底、琶音、**弦乐铺底**、**旋律线**（后两条默认不勾）。
 面板上有 **4 组音色下拉**，逐条指定用什么乐器演奏：
 
-- **和弦音色**：自动（流行→钢琴、电子→Wurlitzer、摇滚→管风琴、Lo-fi→Rhodes、抒情→钢琴）/ 钢琴 / Wurlitzer / Rhodes / 管风琴 / 吉他 / 马林巴 / 大提琴 / 萨克斯 / 二胡 / 钢鼓 / 长笛
+- **和弦音色**：自动（流行→钢琴、电子→Wurlitzer、摇滚→管风琴、Lo-fi→Rhodes、抒情→钢琴）/ 钢琴 / Wurlitzer / Rhodes / 管风琴 / 吉他 / 马林巴 / 大提琴 / 萨克斯 / 二胡 / 钢鼓 / 长笛 / 中世纪里拉琴 / 班卓琴
 - **铺底音色**：自动（大提琴→管风琴→Rhodes→钢琴）/ 大提琴 / 管风琴 / Rhodes / 萨克斯 / 二胡
-- **旋律音色**：自动（长笛→萨克斯→二胡→马林巴→钢鼓→吉他）/ 长笛 / 萨克斯 / 二胡 / 马林巴 / 钢鼓 / 吉他 / Wurlitzer / 钢琴
+- **旋律音色**：自动（长笛→萨克斯→二胡→马林巴→钢鼓→班卓琴→吉他→风笛→里拉琴）/ 长笛 / 萨克斯 / 二胡 / 马林巴 / 钢鼓 / 吉他 / Wurlitzer / 钢琴 / 中世纪里拉琴 / 班卓琴 / 风笛
 - **低音音色**：自动（电贝斯）/ 电贝斯 / 大号
 
 选的乐器没装会自动退回上一档；音高会自动挪进该乐器的采样音域（长笛 60–96、大提琴 24–77、大号 27–64…），
@@ -261,7 +265,8 @@ python tools\fetch_instruments.py --list          :: 看有哪些库
 python tools\fetch_instruments.py piano bass guitar drums :: 装指定库
 python tools\fetch_instruments.py epiano rhodes organ cello marimba flute :: 第二批 6 件
 python tools\fetch_instruments.py sax erhu tuba steeldrum :: 配音常用 4 件
-python tools\fetch_instruments.py --all           :: 全装（约 2.0 GB）
+python tools\fetch_instruments.py cithara ganjo squidpipes :: 不常见小件 3 件
+python tools\fetch_instruments.py --all           :: 全装（约 2.3 GB）
 python tools\fetch_instruments.py --raw sax       :: zip 连不上时逐文件下载（可断点续传）
 ```
 
@@ -532,7 +537,7 @@ StemLab/
 ```bat
 python tools\selftest.py       :: 合成混音 → 分轨 → 编曲 → 导出 → 真乐器 → 人味链 → 修音/和声精度
 python tools\selftest_tags.py  :: 标签读写自检（MP3/WAV/FLAC/M4A/OGG，临时目录，不碰工程）
-python tools\apitest.py        :: 178 项接口测试（导入格式/内置 ffmpeg 解码、标签读写与封面、导入保留资料、RIFF INFO、参数越界/非数字兜底、真乐器/套鼓、人味链、效果器、修音/和声、目录穿越、重置清空）
+python tools\apitest.py        :: 182 项接口测试（导入格式/内置 ffmpeg 解码、标签读写与封面、导入保留资料、RIFF INFO、参数越界/非数字兜底、真乐器/套鼓、人味链、效果器、修音/和声、目录穿越、重置清空）
 python tools\probe.py          :: 边界探测（不存在的轨道/接口、路径穿越、ACE 未启动等，全部应返回 4xx 而不是 500）
 python tools\probe_origin.py   :: 来源校验（本机页面放行；外部网站跨站写入、伪造 Host 一律 403）
 python tools\probe_ffmpeg.py   :: 内置 ffmpeg 解码回归（flac / mp3 / m4a / ogg 原样上传，服务端自己解）
@@ -556,7 +561,7 @@ python tools\mock_ace.py       :: 假的 ACE-Step 服务（:8101），用来联�
 ## 常见问题
 
 - **点播放没声音**：浏览器要求先有用户操作，点一次播放键即可；系统音量/输出设备也确认下。
-- **编曲面板没显示真实乐器**：跑 `python tools\fetch_instruments.py --all`（约 2.0 GB），装完刷新页面就能看到"226 个采样 / 6 层力度"（乐器列表最多缓存 20 秒），服务在跑也能装，不用重启。
+- **编曲面板没显示真实乐器**：跑 `python tools\fetch_instruments.py --all`（约 2.3 GB），装完刷新页面就能看到"226 个采样 / 6 层力度"（乐器列表最多缓存 20 秒），服务在跑也能装，不用重启。
 - **鼓声太近/太远**：套鼓用的是 Overhead 立体声麦，声音是"录音室听鼓手"的距离感。要更贴脸的底鼓可以自己往
   `samples\drums\` 里塞近场采样改名进 `kit.sfz`，或者把鼓轨换成你自己录的鼓。
 - **人味链听着太脏/太干净**：FX 面板母带区把 tape 的饱和→0.1、底噪→-72 dB、噪声床电平→-72 dB 就等于关掉；三组都有独立开关，全关时与干信号逐样本一致。
@@ -646,7 +651,7 @@ StemLab 已经内置了对接面板，**不需要改任何代码**：顶栏「AI
 |---|---|---|---|
 | 内置合成（纯合成模式） | 简单、电子感 | 零 | 每次一样 |
 | 采样 one-shot（`kit-dirt`） | 真实录音的鼓组，够当骨架 | 5 MB 磁盘 | 每次微扰，听感稳定 |
-| **SFZ 真乐器库（默认，已装）** | 14 件真乐器（钢琴 / 两套电钢 / 管风琴 / 大提琴 / 长笛 / 马林巴 / 萨克斯 / 二胡 / 大号 / 钢鼓 / 电贝斯 / 电吉他 / 原声套鼓）的多层录音，加 humanize 后像真人在弹 | 约 2.0 GB 磁盘 | 参数相同则结果相同 |
+| **SFZ 真乐器库（默认，已装）** | 17 件真乐器（钢琴 / 两套电钢 / 管风琴 / 大提琴 / 长笛 / 马林巴 / 萨克斯 / 二胡 / 大号 / 钢鼓 / 中世纪里拉琴 / 班卓琴 / 风笛 / 电贝斯 / 电吉他 / 原声套鼓）的多层录音，加 humanize 后像真人在弹 | 约 2.3 GB 磁盘 | 参数相同则结果相同 |
 | ACE-Step 本地 | 接近成品伴奏 | 6 GB 模型 + 12 GB 显存 | 每次不同 |
 | ACE-Step 云端 | 同上 | 按次计费 | 每次不同 |
 | 自己训 LoRA / DDSP | 自己的音色 | LoRA 需 12 GB 显存；DDSP 只要几分钟素材、CPU 可训、模型几 MB | 训练后固定 |
