@@ -297,15 +297,53 @@ def parse_progression(text: str, key_pc: int, scale: list[int]) -> list[list[int
 
 # ---------------------------------------------------------------- 主流程
 
+def _steps_from(groove: dict, key: str, thresh: float,
+                ensure: tuple[int, ...] = (), limit: int = 0,
+                local: bool = False) -> list[int] | None:
+    """把"每小节 16 格强弱"变成具体的触发格。给出 groove 就该跟原曲一个律动，
+    而不是照风格模板硬来。local=True 时只取局部峰（和弦切分不要落在相邻两格上）。"""
+    v = (groove or {}).get(key)
+    if not v or len(v) != 16:
+        return None
+    arr = np.asarray(v, dtype=np.float64)
+    peak = float(arr.max())
+    if peak <= 0:
+        return None
+    arr = arr / peak
+    steps = [i for i in range(16) if arr[i] >= thresh]
+    if local and steps:
+        steps = [i for i in steps
+                 if arr[i] >= arr[(i - 1) % 16] and arr[i] >= arr[(i + 1) % 16]]
+    for e in ensure:
+        if e not in steps:
+            steps.append(e)
+    steps = sorted(set(steps))
+    if limit and len(steps) > limit:            # 太密就只留最强的几格
+        order = sorted(steps, key=lambda i: -arr[i])[:limit]
+        steps = sorted(order)
+    return steps or None
+
+
 def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             progression: str, parts: dict[str, bool],
             use_samples: bool = True, humanize: float = 0.35,
             use_instruments: bool = True, chords_inst: str = "auto",
             lead_inst: str = "auto", pad_inst: str = "auto",
-            bass_inst: str = "auto") -> dict:
+            bass_inst: str = "auto", groove: dict | None = None) -> dict:
     key_pc = NOTES.get(key, 0)
     scale = SCALES.get(scale_name, SCALES["major"])
-    pat = PATTERNS.get(genre, PATTERNS["pop"])
+    pat = dict(PATTERNS.get(genre, PATTERNS["pop"]))
+    # 原曲节奏指纹：不硬拿它替换鼓型（判错了会乱打），只用来
+    #   ① 给鼓/贝斯做力度起伏（哪格更重就跟原曲一致）② 决定和弦切分砸在哪。
+    acc = None
+    g_chord = None
+    if isinstance(groove, dict) and groove.get("steps") == 16 and groove.get("trust", True):
+        # 相位差超过半格说明格子对不齐，硬搬只会把伴奏推到反拍上，这种就退回风格模板
+        if abs(float(groove.get("shift") or 0.0)) <= 0.5:
+            prof = np.asarray(groove.get("all") or [], dtype=np.float64)
+            if prof.size == 16 and prof.max() > 0:
+                acc = prof / prof.max()
+                g_chord = _steps_from(groove, "all", 0.55, ensure=(0,), limit=4, local=True)
     prog = parse_progression(progression, key_pc, scale)
     hum = max(0.0, min(1.0, float(humanize)))
 
@@ -439,24 +477,43 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             midi -= 12
         return midi
 
+    # 节奏型里那个"格相位"要一起搬过去，否则鼓会比原曲早/晚几十毫秒
+    goff = 0.0
+    if g_chord is not None and isinstance(groove, dict):
+        goff = float(groove.get("shift") or 0.0) * step
+
+    # 和弦切分点：跟底鼓砸 + 反拍补两下；有原曲重音指纹就按原曲的重音砸
+    if g_chord:
+        chord_steps = sorted(set(list(g_chord) + [0]))[:5]
+    else:
+        chord_steps = sorted(set(list(pat["kick"]) + [6, 14]))[:6]
+    if not chord_steps:
+        chord_steps = [0, 8]
+
+    def accent(s: int, base: float) -> float:
+        """力度起伏：有原曲指纹就跟着原曲重音走（重的格更重），没有就正拍重反拍轻。"""
+        if acc is not None and 0 <= s < 16:
+            return base * (0.80 + 0.42 * float(acc[s]))
+        return base * (1.0 if s % 4 == 0 else 0.86)
+
     for b in range(bars):
-        t0 = b * bar_dur
+        t0 = b * bar_dur + goff
         chord = prog[b % len(prog)]
         root = chord[0] - 12
 
         # ---- 鼓组（真套鼓优先：GM 键位，Overhead 立体声保留原始声像）
         if parts.get("drums", True):
             for s in pat["kick"]:
-                v = vel(108 if s == 0 else 96, 12)
+                v = vel(int(accent(s, 108 if s == 0 else 96)), 12)
                 sig = drum_hit(36, "kick", kick, v, dur=0.42, tail=0.30)
                 put(tracks["drums"], t0 + s * step + jit(0.006),
-                    sig, 1.68 if s == 0 else 1.52, pan=0.0)
+                    sig, 1.30 if s == 0 else 1.18, pan=0.0)
             for s in pat["snare"]:
-                v = vel(104, 14)
+                v = vel(int(accent(s, 104)), 14)
                 sig = drum_hit(38, "snare", snare, v, dur=0.40, tail=0.45)
                 sw = pat["swing"] * step * (0.5 if s % 8 == 4 else 1.0)
                 put(tracks["drums"], t0 + s * step + sw + jit(0.010),
-                    sig, 1.42, pan=0.0)
+                    sig, 1.62, pan=0.0)
             if b % 4 == 3:
                 v = vel(96, 10)
                 sig = hit("clap", clap, v)
@@ -467,12 +524,12 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 v = vel(84 if i % 2 else 70, 16)     # 正反拍本来就是轻重交替
                 sig = drum_hit(42, "hat", hat, v, dur=0.16, tail=0.10)
                 put(tracks["drums"], t0 + s * step + sw + jit(0.012),
-                    sig, 0.64 if i % 2 else 0.47, pan=0.0)
+                    sig, 0.98 if i % 2 else 0.72, pan=0.0)
             for s in pat["open"]:
                 v = vel(88, 12)
                 sig = drum_hit(46, "ohat", hat_o, v, dur=0.55, tail=0.55)
                 put(tracks["drums"], t0 + s * step + jit(0.010),
-                    sig, 0.55, pan=0.0)
+                    sig, 0.80, pan=0.0)
             # 每 8 小节一次过门：高音通鼓 → 低音通鼓 → 军鼓，力度递减
             if b % 8 == 7:
                 fill = ((48, "htom"), (41, "ltom"), (38, "snare"))
@@ -481,7 +538,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                     v = vel(int(84 - 10 * i), 8)
                     sig = drum_hit(key, kind, snare, v, dur=0.38, tail=0.40)
                     put(tracks["drums"], t0 + s * step + jit(0.010),
-                        sig, 1.12 - 0.15 * i, pan=0.0)
+                        sig, 1.05 - 0.15 * i, pan=0.0)
 
         # ---- 贝斯（电贝斯 / 大号，按音色选择）
         if parts.get("bass", True):
@@ -491,7 +548,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 if bass_id == "tuba":
                     midi = max(28, min(60, midi))     # 大号音域低，别飞出可用区
                 midi = fit(bass_id, midi)
-                sig = play(bass_id or "bass", midi, vel(100, 14), step * 3.6, 0.85, spread=7)
+                sig = play(bass_id or "bass", midi, vel(int(accent(s, 100)), 14), step * 3.6, 0.85, spread=7)
                 if sig is None and use_samples:
                     try:
                         from . import samples as _smp
@@ -501,18 +558,32 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 put(tracks["bass"], t0 + s * step + jit(0.008),
                     _bass_note(midi, step * 3.4) if sig is None else sig, 0.85)
 
-        # ---- 和弦铺底（真乐器一击一次，靠样本自己的衰减；音色按风格或用户指定）
+        # ---- 和弦（按节奏切分砸出去，不再一小节一条长音；底下留一点轻押底）
         if parts.get("chords", True):
             strum = 0.004 + 0.020 * hum          # 和弦扫弦/手指不同时落下的错位
             # 拨弦类（班卓 / 里拉 / 马林巴 / 钢鼓 / 吉他）衰减快，RMS 天生比钢琴低 10 dB 左右，抬一点
             ck_gain = 1.35 if chord_id in ("ganjo", "cithara", "marimba", "steeldrum", "guitar") else 0.85
-            for i, midi in enumerate(chord):
-                pan = -0.35 if i % 2 == 0 else 0.35
-                sig = play(chord_id or "piano", midi, vel(88, 16), bar_dur * 0.98, ck_gain, spread=6)
+            for si, s in enumerate(chord_steps):
+                nxt = chord_steps[si + 1] if si + 1 < len(chord_steps) else 16
+                span = max(1.0, float(nxt - s))
+                dur = min(bar_dur * 0.55, step * span * 1.10)
+                gk = accent(s, 1.0)
+                for i, midi in enumerate(chord):
+                    pan = -0.35 if i % 2 == 0 else 0.35
+                    sig = play(chord_id or "piano", midi, vel(int(90 * gk), 14),
+                               dur, ck_gain * 0.88, spread=6)
+                    if sig is None:
+                        sig = _pad_note(midi, dur * 0.98) * np.float32(0.8)
+                    put(tracks["chords"], t0 + s * step + i * strum + jit(0.004),
+                        sig, 0.60 * gk, pan=pan)
+            # 底下留一条很轻的长音当"押底"，只为了不空，不做主角
+            for i, midi in enumerate(chord[:2]):
+                sig = play(chord_id or "piano", midi, vel(62, 8), bar_dur * 1.0,
+                           ck_gain * 0.42, spread=4)
                 if sig is None:
-                    sig = _pad_note(midi, bar_dur * 0.96)
-                put(tracks["chords"], t0 + i * strum + jit(0.004), sig, 0.62, pan=pan)
-            # 空气层：留一点点氛围采样垫在真乐器下面
+                    sig = _pad_note(midi, bar_dur * 0.98)
+                put(tracks["chords"], t0 + i * 0.010 + jit(0.004), sig, 0.20, pan=0.0)
+            # 空气层：留一点点氛围采样垫在真乐器下面（压低，别糊掉切分）
             if use_samples:
                 try:
                     from . import samples as _smp
@@ -520,7 +591,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 except Exception:
                     tex = None
                 if tex is not None:
-                    put(tracks["chords"], t0, tex, 0.16)
+                    put(tracks["chords"], t0, tex, 0.07)
 
         # ---- 琶音（真吉他；没有就用分解和弦的钢琴）
         if parts.get("arp", True) and pat["arp"]:
@@ -586,7 +657,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
         raise ValueError("所有声部都没有可用内容（检查风格与声部选择）")
     return {"tracks": used, "bar_dur": bar_dur, "bpm": bpm, "bars": bars,
             "genre": genre, "key": key, "scale": scale_name, "progression": progression,
-            "humanize": hum, "instruments": sorted(ins)}
+            "humanize": hum, "instruments": sorted(ins), "groove": bool(g_chord)}
 
 
 PART_LABEL = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音",

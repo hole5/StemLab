@@ -666,23 +666,43 @@ class Api(BaseHTTPRequestHandler):
             "bass": payload.get("bassInst") or "auto",
         }
         t0 = time.time()
+        split = bool(payload.get("split"))
+        colors = {"drums": "#F472B6", "bass": "#60A5FA", "chords": "#C084FC",
+                  "arp": "#34D399", "pad": "#FBBF24", "lead": "#F87171"}
         try:
-            y, meta = autoscore_mod.build(an, genre=genre, parts=parts, level_db=level_db,
-                                          chorus_db=chorus_db, fade_out=fade_out,
-                                          humanize=humanize, timbres=timbres)
+            if split:
+                stems, meta = autoscore_mod.build_stems(
+                    an, genre=genre, parts=parts, level_db=level_db,
+                    chorus_db=chorus_db, fade_out=fade_out,
+                    humanize=humanize, timbres=timbres)
+            else:
+                y, meta = autoscore_mod.build(
+                    an, genre=genre, parts=parts, level_db=level_db,
+                    chorus_db=chorus_db, fade_out=fade_out,
+                    humanize=humanize, timbres=timbres)
+                stems = {"mix": y}
         except ValueError as e:
             self._err(f"无法生成配乐：{e}", 400)
             return
-        fname = f"{project.new_id('as')}.wav"
-        audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
         state = project.load()
         state["bpm"] = round(float(meta["bpm"]), 2)
-        new = project.add_track(
-            state, name=f"智能配乐 · {tr['name'][:18]}", file=fname,
-            duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
-            kind="autoscore", color="#C084FC", start=float(meta["start"]))
+        made = []
+        for k, buf in stems.items():
+            fname = f"{project.new_id('as')}.wav"
+            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), buf, audio_io.PROJECT_SR, 24)
+            if k == "mix":
+                nm = f"智能配乐 · {tr['name'][:18]}"
+                col = "#C084FC"
+            else:
+                nm = f"配乐·{arranger.PART_LABEL.get(k, k)} · {tr['name'][:10]}"
+                col = colors.get(k, "#C084FC")
+            made.append(project.add_track(
+                state, name=nm, file=fname,
+                duration=audio_io.duration_of(buf, audio_io.PROJECT_SR),
+                kind="autoscore", color=col, start=float(meta["start"])))
         project.save(state)
-        self._json({"ok": True, "track": new, "state": project.load(), "meta": meta,
+        self._json({"ok": True, "track": made[0], "tracks": made,
+                    "state": project.load(), "meta": meta,
                     "analysis": an, "elapsed": round(time.time() - t0, 2)})
 
     # ------------------------------------------------------------ 修音 / 和声

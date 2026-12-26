@@ -109,6 +109,7 @@ function render(changedTracks = true) {
     renderMixer();
     renderSepTrackOptions();
     renderAutoTrackOptions();
+    renderAutoTimbreOptions();
   }
 }
 
@@ -498,6 +499,39 @@ async function runArrange() {
 }
 
 /* ------------------------------------------------------ 一键智能配乐 */
+const PICK_LABELS = {
+  chords: ['原声钢琴', 'Wurlitzer 电钢', 'Rhodes 电钢', '管风琴', '电吉他', '班卓琴', '马林巴',
+    '大提琴', '萨克斯', '二胡', '钢鼓', '长笛', '中世纪里拉琴', '风笛'],
+  bass: ['电贝斯', '大号'],
+  pad: ['大提琴', '管风琴', 'Rhodes', '钢琴', '萨克斯', '二胡', '长笛'],
+  lead: ['长笛', '萨克斯', '二胡', '钢鼓', '里拉琴', '班卓琴', '风笛'],
+};
+const PICK_ORDER = {
+  chords: ['piano', 'epiano', 'rhodes', 'organ', 'guitar', 'ganjo', 'marimba', 'cello', 'sax', 'erhu', 'steeldrum', 'flute', 'cithara', 'squidpipes'],
+  bass: ['bass', 'tuba'],
+  pad: ['cello', 'organ', 'rhodes', 'piano', 'sax', 'erhu', 'flute'],
+  lead: ['flute', 'sax', 'erhu', 'steeldrum', 'cithara', 'ganjo', 'squidpipes'],
+};
+
+function renderAutoTimbreOptions() {
+  const have = new Set((caps.instruments || []).map((i) => i.id));
+  const maps = [['autoChordsInst', 'chords'], ['autoBassInst', 'bass'],
+    ['autoPadInst', 'pad'], ['autoLeadInst', 'lead']];
+  for (const [sel, slot] of maps) {
+    const el = $('#' + sel);
+    if (!el) continue;
+    const keep = el.value;
+    const ids = PICK_ORDER[slot].filter((id) => have.has(id));
+    const labels = PICK_LABELS[slot];
+    el.innerHTML = '<option value="auto">自动</option>' +
+      ids.map((id) => {
+        const i = PICK_ORDER[slot].indexOf(id);
+        return `<option value="${id}">${esc(labels[i] || id)}</option>`;
+      }).join('');
+    if (keep) el.value = keep;
+  }
+}
+
 async function runAutoscore() {
   const id = $('#autoTrack').value;
   if (!id) { toast('先选一条音轨'); return; }
@@ -506,30 +540,46 @@ async function runAutoscore() {
   if (!Object.values(parts).some(Boolean)) { toast('至少选一个声部'); return; }
   const info = $('#autoInfo');
   const levelDb = parseFloat($('#autoLevel').value || '-10');
+  const manual = $('#autoPickMode .on') && $('#autoPickMode .on').dataset.v === 'manual';
+  const pick = (sel) => (manual && $('#' + sel) ? $('#' + sel).value : 'auto');
   try {
-    busy(true, '正在分析原曲…', '速度 / 第一小节 / 调性 / 和弦循环');
+    busy(true, '正在分析原曲…', '速度 / 第一小节 / 调性 / 和弦循环 / 节奏型');
     await flushPatches();
     const a = await api.songAnalysis({ trackId: id });
     const an = a.analysis || {};
+    const g = an.groove || {};
+    const hot = (arr) => (arr || []).map((v, i) => (v >= 0.6 ? i : -1)).filter((i) => i >= 0);
     info.className = 'note';
     info.innerHTML =
       `原曲分析 · <b>${an.bpm} BPM</b> · ${esc(an.key)} ${an.scale === 'minor' ? '小调' : '大调'} · ` +
       `第一小节 ${Number(an.beatOffset).toFixed(2)} s · 循环 ${an.loopBars} 小节 <b>${esc((an.loop || []).join('-'))}</b> · ` +
-      `${an.sections ? an.sections.length : 0} 个段落（${a.elapsed}s）`;
-    busy(true, '正在生成配乐…', '真实乐器采样 · 按段落平铺对齐');
+      `${an.sections ? an.sections.length : 0} 个段落（${a.elapsed}s）` +
+      (g.kick ? `<br>节奏型 · 底鼓落格 ${hot(g.kick).join('/') || '—'} · 军鼓 ${hot(g.snare).join('/') || '—'} · ` +
+        `踩镲 ${hot(g.hat).length} 格 · 密度 ${Math.round((g.density || 0) * 100)}%` : '');
+    busy(true, '正在生成配乐…', manual ? '按你选的乐器分轨渲染' : '自动挑音色 · 按段落平铺对齐');
     const r = await api.autoscore({
       trackId: id, analysis: an, genre: $('#autoGenre').value, parts,
       levelDb, chorusDb: 1.5, fadeOut: 2.5, humanize: 0.35,
+      split: !!($('#autoSplit') && $('#autoSplit').checked),
+      chordsInst: pick('autoChordsInst'), bassInst: pick('autoBassInst'),
+      padInst: pick('autoPadInst'), leadInst: pick('autoLeadInst'),
     });
     S = r.state;
-    const buf = await engine.load(r.track.file);
-    timeline.setPeaks(r.track.file, AudioEngine.peaks(buf));
+    const made = r.tracks || [r.track];
+    for (const t of made) {
+      const buf = await engine.load(t.file);
+      timeline.setPeaks(t.file, AudioEngine.peaks(buf));
+    }
     mixerSig = '';
     render(true);
     busy(false);
     const m = r.meta || {};
-    info.innerHTML += ` → 已生成配乐轨：${m.loopBars} 小节循环铺满 ${m.duration}s，音量 ${m.levelDb} dB（${r.elapsed}s）`;
-    toast(`智能配乐完成 · ${m.bpm} BPM · ${m.parts.length} 个声部 · ${r.elapsed}s`, 'ok');
+    info.innerHTML += m.stems
+      ? ` → 已生成 <b>${made.length} 条分轨</b>（${m.stems.join(' / ')}），铺满 ${m.duration}s（${r.elapsed}s）`
+      : ` → 已生成配乐轨：${m.loopBars} 小节循环铺满 ${m.duration}s，音量 ${m.levelDb} dB（${r.elapsed}s）`;
+    toast(m.stems
+      ? `智能配乐完成 · ${made.length} 条分轨 · ${m.bpm} BPM · ${r.elapsed}s`
+      : `智能配乐完成 · ${m.bpm} BPM · ${r.elapsed}s`, 'ok');
   } catch (e) {
     busy(false);
     info.className = 'note';
@@ -2143,6 +2193,15 @@ function bindUI() {
   $('#autoLevel').addEventListener('input', (e) => {
     $('#autoLevelV').textContent = `${e.target.value} dB`;
   });
+  // 乐器选择模式：自动智能选 / 我来选
+  $$('#autoPickMode button').forEach((b) => b.addEventListener('click', () => {
+    $$('#autoPickMode button').forEach((x) => x.classList.toggle('on', x === b));
+    const manual = b.dataset.v === 'manual';
+    const box = $('#autoTimbres');
+    if (box) box.hidden = !manual;
+    renderAutoTimbreOptions();
+  }));
+  renderAutoTimbreOptions();
 
   $('#btnAI').addEventListener('click', () => openDrawer('ai'));
   $('#btnTune').addEventListener('click', () => openDrawer('tune'));

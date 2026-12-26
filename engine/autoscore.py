@@ -52,11 +52,9 @@ def _xfade_tile(loop: np.ndarray, total: int, xfade: int) -> np.ndarray:
     return out
 
 
-def build(an: dict, genre: str = "pop", parts: dict | None = None,
-          level_db: float = -10.0, chorus_db: float = 1.5,
-          fade_out: float = 2.5, humanize: float = 0.35,
-          timbres: dict | None = None, sr: int = PROJECT_SR) -> tuple[np.ndarray, dict]:
-    """返回 (配乐音频, 说明信息)。an 是 analysis.analyze() 的输出。"""
+def _render_loop(an: dict, genre: str, p: dict, humanize: float,
+                 tb: dict) -> tuple[np.ndarray, float | None]:
+    """渲染一个循环单元并缓存。返回 (loop 立体声, bar_dur 或 None=命中缓存)。"""
     bpm = float(an["bpm"])
     key = str(an["key"])
     scale = str(an["scale"])
@@ -66,80 +64,91 @@ def build(an: dict, genre: str = "pop", parts: dict | None = None,
     if len(loop_romans) < loop_bars:                     # 和弦表不够就循环补齐
         loop_romans = (loop_romans * loop_bars)[:loop_bars]
     prog = "|".join(loop_romans)                         # '|' 是编曲器的分隔符，罗马数字里没有它
-
-    p = dict(DEFAULT_PARTS)
-    if parts:
-        p.update({k: bool(v) for k, v in parts.items()})
-    tb = timbres or {}
+    groove = an.get("groove") if isinstance(an.get("groove"), dict) else None
 
     # 一个循环单元的渲染要 20 秒上下，参数没变就直接复用上次的 loop
-    sig = json.dumps({"bpm": round(bpm, 3), "key": key, "scale": scale, "genre": genre,
+    # GROOVE_VER：编曲/鼓型逻辑一改就换号，避免命中旧算法生成的 loop
+    sig = json.dumps({"v": 4, "bpm": round(bpm, 3), "key": key, "scale": scale, "genre": genre,
                       "bars": loop_bars, "prog": prog, "parts": p,
-                      "hum": round(humanize, 3), "tb": tb}, sort_keys=True, ensure_ascii=False)
+                      "hum": round(humanize, 3), "tb": tb, "grv": groove},
+                     sort_keys=True, ensure_ascii=False)
     tag = hashlib.md5(sig.encode("utf-8")).hexdigest()[:16]
     cache_dir = os.path.join(project_mod.DATA, "cache")
     cache_path = os.path.join(cache_dir, f"loop_{tag}.npy")
-    bar_dur = None
     loop = None
     if os.path.isfile(cache_path):
         try:
             loop = np.load(cache_path).astype(np.float32)
         except Exception:
             loop = None
+    if loop is not None:
+        return loop, None
 
-    if loop is None:
-        res = arranger.arrange(
-            bpm, key, scale, genre, loop_bars, prog, p,
-            use_samples=True, humanize=humanize, use_instruments=True,
-            chords_inst=str(tb.get("chords") or "auto"),
-            lead_inst=str(tb.get("lead") or "auto"),
-            pad_inst=str(tb.get("pad") or "auto"),
-            bass_inst=str(tb.get("bass") or "auto"),
-        )
-        bar_dur = float(res["bar_dur"])
-        for y in res["tracks"].values():
-            y = np.asarray(y, dtype=np.float32)
-            if loop is None:
-                loop = y.copy()
+    res = arranger.arrange(
+        bpm, key, scale, genre, loop_bars, prog, p,
+        use_samples=True, humanize=humanize, use_instruments=True,
+        chords_inst=str(tb.get("chords") or "auto"),
+        lead_inst=str(tb.get("lead") or "auto"),
+        pad_inst=str(tb.get("pad") or "auto"),
+        bass_inst=str(tb.get("bass") or "auto"),
+        groove=groove,
+    )
+    bar_dur = float(res["bar_dur"])
+    for y in res["tracks"].values():
+        y = np.asarray(y, dtype=np.float32)
+        if loop is None:
+            loop = y.copy()
+        else:
+            n = min(loop.shape[0], y.shape[0])
+            if loop.ndim > y.ndim:
+                loop[:n] += y[:n, None] if y.ndim == 1 else y[:n]
+            elif loop.ndim < y.ndim:
+                loop = np.repeat(loop[:, None], y.shape[1], axis=1)
+                loop[:n] += y[:n]
             else:
-                n = min(loop.shape[0], y.shape[0])
-                if loop.ndim > y.ndim:
-                    loop[:n] += y[:n, None] if y.ndim == 1 else y[:n]
-                elif loop.ndim < y.ndim:
-                    loop = np.repeat(loop[:, None], y.shape[1], axis=1)
-                    loop[:n] += y[:n]
-                else:
-                    loop[:n] += y[:n]
-        try:
-            os.makedirs(cache_dir, exist_ok=True)
-            np.save(cache_path, loop)
-        except Exception:
-            pass
-    else:
-        bar_dur = None
+                loop[:n] += y[:n]
     if loop is None:
         raise ValueError("编曲没有产出任何声部")
     if loop.ndim == 1:
         loop = np.repeat(loop[:, None], 2, axis=1)
-    ch = loop.shape[1]
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        np.save(cache_path, loop)
+    except Exception:
+        pass
+    return loop, bar_dur
+
+
+def _fit_loop(loop: np.ndarray, bar_dur: float | None, an: dict, sr: int) -> np.ndarray:
+    """把 loop 长度对齐成整小节，保证平铺后小节线不漂。"""
+    if loop.ndim == 1:
+        loop = np.repeat(loop[:, None], 2, axis=1)
+    loop_bars = int(an.get("loopBars") or len(an.get("loop") or []) or 4)
     if bar_dur is None:                                 # 命中缓存：按分析出来的小节长度推
         bar_dur = float(an.get("barSeconds") or (loop.shape[0] / sr / max(1, loop_bars)))
     exact = int(round(loop_bars * bar_dur * sr))
     if loop.shape[0] >= exact:
-        loop = loop[:exact]
-    else:
-        loop = np.pad(loop, ((0, exact - loop.shape[0]), (0, 0)))
+        return loop[:exact]
+    return np.pad(loop, ((0, exact - loop.shape[0]), (0, 0)))
 
-    dur = float(an.get("duration") or (exact / sr))
+
+def _tile_and_shape(loop: np.ndarray, an: dict, level_db: float, chorus_db: float,
+                    fade_out: float, sr: int) -> tuple[np.ndarray, np.ndarray, int, float]:
+    """平铺 + 段落增益 + 首尾淡化。返回 (音频, 增益曲线, start 采样点, bar_dur)。"""
+    bar_dur = float(an.get("barSeconds") or 0.0)
+    loop_bars = int(an.get("loopBars") or len(an.get("loop") or []) or 4)
+    if bar_dur <= 0:
+        bar_dur = loop.shape[0] / sr / max(1, loop_bars)
+    dur = float(an.get("duration") or (loop.shape[0] / sr))
     offset = max(0.0, float(an.get("beatOffset") or 0.0))
     total = int(round(dur * sr))
+    ch = loop.shape[1]
     y = np.zeros((total, ch), dtype=np.float32)
     start = int(round(offset * sr))
     if start >= total:
         start = 0
     xfade = int(0.04 * sr)
-    tail = _xfade_tile(loop, total - start, xfade)
-    y[start:] = tail
+    y[start:] = _xfade_tile(loop, total - start, xfade)
 
     # ---- 段落增益：主歌压、副歌抬，交界处 120 ms 斜坡
     gain = np.zeros(total, dtype=np.float32)
@@ -169,26 +178,98 @@ def build(an: dict, genre: str = "pop", parts: dict | None = None,
     fi = int(0.05 * sr)
     if start + fi < total:
         y[start:start + fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
+    return y, gain, start, bar_dur
 
-    peak = float(np.max(np.abs(y))) or 1.0
-    if peak > 0.99:                                    # 留一点余量，避免导出前就削波
-        y *= 0.99 / peak
 
-    meta = {
-        "bpm": round(bpm, 2),
-        "key": key,
-        "scale": scale,
+def _meta(an: dict, p: dict, genre: str, level_db: float, chorus_db: float,
+          start: int, total: int, sr: int, secs_len: int, y: np.ndarray) -> dict:
+    return {
+        "bpm": round(float(an["bpm"]), 2),
+        "key": str(an["key"]),
+        "scale": str(an["scale"]),
         "bars": int(an.get("bars") or 0),
-        "loopBars": loop_bars,
-        "loop": loop_romans,
-        "progression": prog,
+        "loopBars": int(an.get("loopBars") or 0),
+        "loop": list(an.get("loop") or []),
+        "progression": "|".join(list(an.get("loop") or [])),
         "start": round(start / sr, 3),
         "duration": round(total / sr, 3),
         "parts": [k for k, v in p.items() if v],
         "genre": genre,
         "levelDb": level_db,
         "chorusDb": chorus_db,
-        "sections": len(secs),
+        "sections": secs_len,
         "peak": round(float(np.max(np.abs(y))), 3),
+        "groove": bool(an.get("groove")),
     }
-    return y, meta
+
+
+def build(an: dict, genre: str = "pop", parts: dict | None = None,
+          level_db: float = -10.0, chorus_db: float = 1.5,
+          fade_out: float = 2.5, humanize: float = 0.35,
+          timbres: dict | None = None, sr: int = PROJECT_SR) -> tuple[np.ndarray, dict]:
+    """返回 (配乐音频, 说明信息)。an 是 analysis.analyze() 的输出。"""
+    p = dict(DEFAULT_PARTS)
+    if parts:
+        p.update({k: bool(v) for k, v in parts.items()})
+    tb = timbres or {}
+    loop, bar_dur = _render_loop(an, genre, p, humanize, tb)
+    loop = _fit_loop(loop, bar_dur, an, sr)
+    y, _gain, start, _bd = _tile_and_shape(loop, an, level_db, chorus_db, fade_out, sr)
+    peak = float(np.max(np.abs(y))) or 1.0
+    if peak > 0.99:                                    # 留一点余量，避免导出前就削波
+        y *= 0.99 / peak
+    secs = an.get("sections") or []
+    return y, _meta(an, p, genre, level_db, chorus_db, start, y.shape[0], sr, len(secs), y)
+
+
+def build_stems(an: dict, genre: str = "pop", parts: dict | None = None,
+                level_db: float = -10.0, chorus_db: float = 1.5,
+                fade_out: float = 2.5, humanize: float = 0.35,
+                timbres: dict | None = None,
+                sr: int = PROJECT_SR) -> tuple[dict[str, np.ndarray], dict]:
+    """分轨版：每个声部各渲染一条，共用同一份段落增益与首尾淡化，混起来就是 build() 的效果。
+    好处是混音台里每件乐器一条轨，可以单独推子 / 静音 / 独奏、单独换音色重做。"""
+    p = dict(DEFAULT_PARTS)
+    if parts:
+        p.update({k: bool(v) for k, v in parts.items()})
+    on = [k for k, v in p.items() if v]
+    if not on:
+        raise ValueError("至少要选一个声部")
+    tb = timbres or {}
+    stems: dict[str, np.ndarray] = {}
+    peaks = []
+    bar_dur_ref = None
+    for k in on:
+        try:
+            only = {kk: (kk == k) for kk in p}          # 只渲染这一件，别的声部必须显式关掉
+            loop, bd = _render_loop(an, genre, only, humanize, tb)
+        except ValueError:
+            continue                                    # 该风格没有这个声部（例如 rock 无琶音）
+        if bd:
+            bar_dur_ref = bd
+        loop = _fit_loop(loop, bd, an, sr)
+        y, gain, start, _bd = _tile_and_shape(loop, an, level_db, chorus_db, fade_out, sr)
+        stems[k] = y
+        peaks.append(float(np.max(np.abs(y))))
+    if not stems:
+        raise ValueError("编曲没有产出任何声部")
+    # 单条轨不削波即可；但几条叠起来要给混音留余量，否则推子一推就爆
+    for k in list(stems):
+        pk = float(np.max(np.abs(stems[k]))) or 1.0
+        if pk > 0.98:
+            stems[k] *= 0.98 / pk
+    mix = np.zeros_like(next(iter(stems.values())))
+    for y in stems.values():
+        mix += y
+    mixpk = float(np.max(np.abs(mix))) or 1.0
+    if mixpk > 0.9:
+        k = 0.9 / mixpk
+        for key in list(stems):
+            stems[key] *= k
+        mix = mix * k
+    secs = an.get("sections") or []
+    total = mix.shape[0]
+    start = int(round(max(0.0, float(an.get("beatOffset") or 0.0)) * sr))
+    meta = _meta(an, p, genre, level_db, chorus_db, start, total, sr, len(secs), mix)
+    meta["stems"] = list(stems.keys())
+    return stems, meta

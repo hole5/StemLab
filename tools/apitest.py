@@ -555,6 +555,16 @@ def main():
         check("段落划分有结果", len(an.get("sections") or []) >= 1, an.get("sections"))
         check("和弦表长度等于小节数", len(an.get("chords") or []) == int(an.get("bars") or -1),
               {"chords": len(an.get("chords") or []), "bars": an.get("bars")})
+        gv = an.get("groove") or {}
+        check("节奏型 16 格齐全（底鼓/军鼓/踩镲/重音）",
+              float(an.get("bpm") or 0) > 0 and all(len(gv.get(k) or []) == 16
+                                                   for k in ("kick", "snare", "hat", "all")),
+              {k: (len(gv.get(k) or [])) for k in ("kick", "snare", "hat", "all")})
+        kick = gv.get("kick") or []
+        check("节奏型有明确强弱起伏（不全平）",
+              bool(kick) and sum(1 for v in kick if v >= 0.8) >= 2 and sum(1 for v in kick if v <= 0.25) >= 1,
+              kick)
+        check("节奏型带可信度与相位补偿", "trust" in gv and abs(float(gv.get("shift") or 0)) <= 1.0001, gv.get("trust"))
         code, rc = jreq("/api/song_analysis", "POST", {"trackId": gid})
         check("第二次分析走缓存（有 elapsed）", code == 200 and float(rc.get("elapsed", 99)) < 3.0, rc.get("elapsed"))
 
@@ -578,7 +588,26 @@ def main():
                       "pad": False, "lead": False},
         })
         check("只加贝斯也能出（缓存 loop 复用）", code == 200 and rs2.get("ok"), rs2)
+        # 分轨模式：每件乐器一条轨
+        code, rs3 = jreq("/api/autoscore", "POST", {
+            "trackId": gid, "analysis": an, "genre": "pop", "levelDb": -12, "split": True,
+            "parts": {"drums": True, "bass": True, "chords": True, "arp": False,
+                      "pad": False, "lead": False},
+        })
+        m3 = rs3.get("meta") or {}
+        made = rs3.get("tracks") or []
+        check("分轨模式产出 3 条配乐轨", code == 200 and len(made) == 3, [t.get("name") for t in made])
+        check("分轨都从第一小节开始且长度一致",
+              len(made) == 3 and all(abs(float(t.get("start", -1)) - float(an.get("beatOffset", -2))) < 0.05
+                                     and abs(float(t.get("duration") or 0) - float(an.get("duration") or 0)) < 0.5
+                                     for t in made),
+              [(t.get("start"), t.get("duration")) for t in made])
+        check("分轨 meta 标出声部清单", (m3.get("stems") or []) == ["drums", "bass", "chords"], m3.get("stems"))
+        check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
+            if x.get("id"):
+                jreq("/api/tracks/" + x["id"], "DELETE")
+        for x in made:
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 

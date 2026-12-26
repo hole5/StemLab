@@ -280,6 +280,88 @@ def detect_key(chroma_mean: np.ndarray) -> tuple[str, str, float]:
     return best[0], best[1], float(np.clip(best[2], 0.0, 1.0))
 
 
+def groove_profile(S: np.ndarray, beats: np.ndarray, bar_frames: float,
+                   n_bars: int, first_beat: float | None = None) -> dict:
+    """把原曲打成"每小节 16 格"的节奏型：底鼓 / 军鼓 / 踩镲 / 重音 各自落在哪几格。
+
+    做法：分频段算谱通量 → 减去滑动均值（只留"突然起来"的那一下，去掉混音底噪和拖尾）
+    → 按第一拍 + 小节长度把每格取平均、跨小节再平均 → 每段归一到 0~1。
+    生成伴奏时按这份"节奏指纹"落鼓、走贝斯、砸和弦切分，伴奏才会跟原曲同一个律动，
+    而不是一条从头铺到尾的长音。"""
+    freqs = np.fft.rfftfreq(NFFT, 1.0 / SR_AN)
+    bands = {"kick": (30.0, 160.0), "snare": (180.0, 3200.0),
+             "hat": (5000.0, 10500.0), "all": (40.0, 3000.0)}
+    L = _log_mag(S)
+    diff = np.maximum(np.diff(L, axis=0), 0.0)
+    diff = np.concatenate([np.zeros((1, diff.shape[1]), dtype=np.float32), diff], axis=0)
+    flux = {}
+    for name, (lo, hi) in bands.items():
+        m = (freqs >= lo) & (freqs <= hi)
+        v = diff[:, m].sum(axis=1).astype(np.float64)
+        if v.size > 9:
+            # 滑动均值当"底噪水平"：减掉之后只有真正的起音是正的，拖尾被抹平
+            win = 41
+            pad = win // 2
+            ext = np.pad(v, (pad, pad), mode="edge")
+            base = np.convolve(ext, np.ones(win) / win, mode="same")[pad:pad + v.size]
+            v = np.maximum(v - base, 0.0)
+        flux[name] = v
+
+    step = max(1.0, bar_frames / 16.0)
+    # 必须从小节线起算（不是从"随便一个拍"起算），否则整份节奏型会整体偏几格
+    t0 = float(first_beat) if first_beat is not None else (float(beats[0]) if beats.size else 0.0)
+
+    def acc_at(shift_steps: float) -> dict:
+        acc = {k: np.zeros(16, dtype=np.float64) for k in bands}
+        used = 0
+        for b in range(max(0, n_bars)):
+            base = t0 + b * bar_frames + shift_steps * step
+            if base + bar_frames >= S.shape[0] or base < 0:
+                continue
+            used += 1
+            for s in range(16):
+                a = int(base + s * step)
+                c = int(min(S.shape[0], base + (s + 1) * step))
+                if c <= a:
+                    continue
+                for k in bands:
+                    acc[k][s] += float(flux[k][a:c].mean())
+        return {k: (v / max(1, used)) for k, v in acc.items()}
+
+    def sharp(prof: dict) -> float:
+        v = prof["all"]
+        lo, hi = float(v.min()), float(v.max())
+        v = (v - lo) / max(1e-6, hi - lo)
+        return float(np.sum(v ** 2))                 # 越"格是格、空是空"越大
+
+    # 微调：谱通量比真实起音早看约 0.1 s（一个窗长/2），小节线也常差小半格。
+    # 扫一遍 ±1 格找最"锐"的相位，让每一格真正吃掉一下起音。
+    best_shift, best_prof, best_score = 0.0, acc_at(0.0), -1.0
+    for i in range(-16, 17):
+        sh = i / 16.0
+        prof = acc_at(sh)
+        sc = sharp(prof)
+        if sc > best_score + 1e-9:
+            best_shift, best_prof, best_score = sh, prof, sc
+    if not best_prof or float(np.max(best_prof["all"])) <= 0:
+        return {}
+    out = {}
+    for k, v in best_prof.items():
+        lo, hi = float(v.min()), float(v.max())
+        rng = max(1e-6, hi - lo)
+        out[k] = [round(float((x - lo) / rng), 3) for x in v]
+    # 密度：原曲有多少格"明显有东西"（0~1），生成时可据此决定铺多满
+    dens = float(np.mean(np.array(out["all"]) > 0.45))
+    out["density"] = round(dens, 3)
+    out["steps"] = 16
+    out["shift"] = round(best_shift, 3)              # 单位：16 分音符格
+    # 可信度：起伏够大才拿它去指挥鼓组；糊成一片就退回风格模板，免得乱打
+    arr = np.asarray(out["all"], dtype=np.float64)
+    contrast = float(np.percentile(arr, 75) - np.percentile(arr, 25))
+    out["trust"] = bool(contrast >= 0.30 and 0.08 <= dens <= 0.9)
+    return out
+
+
 def _chord_templates() -> list[tuple[int, str, np.ndarray]]:
     tpl = []
     for root in range(12):
@@ -493,6 +575,7 @@ def analyze(x: np.ndarray, sr: int, max_sec: float = 300.0) -> dict:
     loop = romans[:best_L]
     sections = section_map([b["rmsDb"] for b in bars])
     total_bars = len(bars)
+    groove = groove_profile(S, beats, bar_frames, total_bars, first_beat=first_beat)
     return {
         "duration": round(dur, 2),
         "bpm": round(bpm, 2),
@@ -509,4 +592,5 @@ def analyze(x: np.ndarray, sr: int, max_sec: float = 300.0) -> dict:
         "loop": loop,
         "loopHitRate": round(float(max(best_s, 0.0)), 2),
         "sections": sections,
+        "groove": groove,
     }
