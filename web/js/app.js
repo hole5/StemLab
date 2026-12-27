@@ -561,6 +561,7 @@ async function runAutoscore() {
       trackId: id, analysis: an, genre: $('#autoGenre').value, parts,
       levelDb, chorusDb: 1.5, fadeOut: 2.5, humanize: 0.35,
       split: !!($('#autoSplit') && $('#autoSplit').checked),
+      align: !!($('#autoAlign') && $('#autoAlign').checked),
       chordsInst: pick('autoChordsInst'), bassInst: pick('autoBassInst'),
       padInst: pick('autoPadInst'), leadInst: pick('autoLeadInst'),
     });
@@ -574,12 +575,13 @@ async function runAutoscore() {
     render(true);
     busy(false);
     const m = r.meta || {};
-    info.innerHTML += m.stems
-      ? ` → 已生成 <b>${made.length} 条分轨</b>（${m.stems.join(' / ')}），铺满 ${m.duration}s（${r.elapsed}s）`
-      : ` → 已生成配乐轨：${m.loopBars} 小节循环铺满 ${m.duration}s，音量 ${m.levelDb} dB（${r.elapsed}s）`;
-    toast(m.stems
-      ? `智能配乐完成 · ${made.length} 条分轨 · ${m.bpm} BPM · ${r.elapsed}s`
-      : `智能配乐完成 · ${m.bpm} BPM · ${r.elapsed}s`, 'ok');
+    info.innerHTML += m.align
+      ? ` → 已按原曲 ${m.barCount} 个小节逐小节对齐生成 <b>${made.length} 条分轨</b>` +
+        `（${(m.stems || []).join(' / ')}），逐小节换和弦 ${m.chordChanges} 次，铺满 ${m.duration}s（${r.elapsed}s）`
+      : m.stems
+        ? ` → 已生成 <b>${made.length} 条分轨</b>（${m.stems.join(' / ')}），铺满 ${m.duration}s（${r.elapsed}s）`
+        : ` → 已生成配乐轨：${m.loopBars} 小节循环铺满 ${m.duration}s，音量 ${m.levelDb} dB（${r.elapsed}s）`;
+    toast(`智能配乐完成 · ${made.length} 条${m.align ? ' · 逐小节对齐' : ''} · ${m.bpm} BPM · ${r.elapsed}s`, 'ok');
   } catch (e) {
     busy(false);
     info.className = 'note';

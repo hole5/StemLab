@@ -576,6 +576,20 @@ def analyze(x: np.ndarray, sr: int, max_sec: float = 300.0) -> dict:
     sections = section_map([b["rmsDb"] for b in bars])
     total_bars = len(bars)
     groove = groove_profile(S, beats, bar_frames, total_bars, first_beat=first_beat)
+
+    # ---- 逐小节真实和弦：V 里每一行就是这一小节自己的 chroma。
+    # 上面 bars[].roman 是"折到循环槽位"的结果（4/8 小节一套和弦），
+    # 拿它铺整首会和原曲和声脱节；这里再单独判一次"每小节自己是什么和弦"，
+    # 只做"孤立一小节突变"的中值剔除，不做长时间平滑——副歌换和弦要跟得上。
+    per_bar = []
+    for i in range(n_bars):
+        r, q, sc = chord_per_segment(V[i], key_pc, scale)
+        per_bar.append((r, q, float(sc)))
+    for i in range(1, n_bars - 1):
+        a, b = per_bar[i - 1], per_bar[i + 1]
+        if (a[0], a[1]) == (b[0], b[1]) and (per_bar[i][0], per_bar[i][1]) != (a[0], a[1]):
+            per_bar[i] = a                                  # 孤立一格的误判直接抹掉
+    bar_romans = [roman_of(r, q, key_pc, scale) for r, q, _ in per_bar]
     return {
         "duration": round(dur, 2),
         "bpm": round(bpm, 2),
@@ -587,6 +601,9 @@ def analyze(x: np.ndarray, sr: int, max_sec: float = 300.0) -> dict:
         "keyConfidence": round(key_conf, 2),
         "chords": [b["roman"] for b in bars],
         "chordNames": [b["root"] + b["quality"] for b in bars],
+        "chordsPerBar": bar_romans,
+        "firstBeat": round(float(first_beat) / FPS, 4),
+        "beatTimes": [round(float(t) / FPS, 4) for t in beats],
         "bars": total_bars,
         "loopBars": best_L,
         "loop": loop,

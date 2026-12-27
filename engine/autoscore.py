@@ -203,6 +203,15 @@ def _meta(an: dict, p: dict, genre: str, level_db: float, chorus_db: float,
     }
 
 
+def _timeline_meta(meta: dict) -> dict:
+    """音频里已经带着"第一小节之前的那点静音"，所以放到时间线上的起点必须是 0，
+    否则会把已经对齐好的内容再往后推一个第一小节位置（整整差半小节，最容易听起来"不匹配"）。"""
+    off = float(meta.get("start") or 0.0)
+    meta["audioOffset"] = off
+    meta["start"] = 0.0
+    return meta
+
+
 def build(an: dict, genre: str = "pop", parts: dict | None = None,
           level_db: float = -10.0, chorus_db: float = 1.5,
           fade_out: float = 2.5, humanize: float = 0.35,
@@ -219,7 +228,7 @@ def build(an: dict, genre: str = "pop", parts: dict | None = None,
     if peak > 0.99:                                    # 留一点余量，避免导出前就削波
         y *= 0.99 / peak
     secs = an.get("sections") or []
-    return y, _meta(an, p, genre, level_db, chorus_db, start, y.shape[0], sr, len(secs), y)
+    return y, _timeline_meta(_meta(an, p, genre, level_db, chorus_db, start, y.shape[0], sr, len(secs), y))
 
 
 def build_stems(an: dict, genre: str = "pop", parts: dict | None = None,
@@ -272,4 +281,202 @@ def build_stems(an: dict, genre: str = "pop", parts: dict | None = None,
     start = int(round(max(0.0, float(an.get("beatOffset") or 0.0)) * sr))
     meta = _meta(an, p, genre, level_db, chorus_db, start, total, sr, len(secs), mix)
     meta["stems"] = list(stems.keys())
-    return stems, meta
+    return stems, _timeline_meta(meta)
+
+
+# ============================================================ 逐小节对齐版
+# 旧版做法：渲染一个 4/8 小节 loop，然后等长复制到结尾。
+# 两个致命问题：
+#   ① 和弦只用"循环槽位和弦"，副歌换和弦、桥段转调它一点都不知道；
+#   ② 平铺靠"小节长度 × 小节数"，只要 BPM 估偏 0.05，几十秒后鼓点就整拍跑掉。
+# 下面这版改成：按分析出来的**真实拍点**切小节（每小节长度可能不等），
+# 每一小节用自己的和弦、自己的段落强度单独渲染，再按当小节的真实起点落进去。
+# 这样鼓点永远落在原曲的小节线上，和声也跟原曲逐小节走。
+
+_VERSE_THIN = ("arp", "pad", "lead")
+
+
+def _bar_grid(an: dict, dur: float) -> list[tuple[float, float]]:
+    """用真实拍点切小节。返回 [(t0, t1), ...]，长度可能彼此不等。"""
+    bt = [float(t) for t in (an.get("beatTimes") or [])]
+    fb = an.get("firstBeat")
+    fb = float(fb) if fb is not None else float(an.get("beatOffset") or 0.0)
+    grid: list[tuple[float, float]] = []
+    if len(bt) >= 8:
+        i0 = 0
+        while i0 < len(bt) and bt[i0] < fb - 1e-3:
+            i0 += 1
+        k = 0
+        while True:
+            a = i0 + 4 * k
+            if a >= len(bt) or bt[a] >= dur - 0.15:
+                break
+            t0 = bt[a]
+            b = a + 4
+            t1 = bt[b] if b < len(bt) else dur
+            t1 = min(t1, dur)
+            if t1 - t0 < 0.3:                       # 尾巴不够一小节，丢掉
+                break
+            grid.append((t0, t1))
+            k += 1
+    if len(grid) < 2:                               # 没有拍点就退回等长网格
+        bar = float(an.get("barSeconds") or 2.0) or 2.0
+        t = fb
+        grid = []
+        while t < dur - 0.3:
+            grid.append((t, min(dur, t + bar)))
+            t += bar
+    return grid
+
+
+def _bar_chords(an: dict, n_bars: int) -> list[str]:
+    cb = [str(x) for x in (an.get("chordsPerBar") or []) if x]
+    loop = [str(x) for x in (an.get("loop") or []) if x] or ["I", "V", "vi", "IV"]
+    out = []
+    for i in range(n_bars):
+        out.append(cb[i] if i < len(cb) else loop[i % len(loop)])
+    return out
+
+
+def _bar_levels(an: dict, n_bars: int) -> list[str]:
+    lv = ["A"] * n_bars
+    for s in an.get("sections") or []:
+        try:
+            a = int(s.get("startBar") or 0)
+            b = int(s.get("endBar") or 0)
+        except Exception:
+            continue
+        for i in range(max(0, a), min(n_bars, b)):
+            lv[i] = str(s.get("level") or "A")
+    return lv
+
+
+def _parts_for_level(level: str, p: dict) -> dict:
+    """主歌减配（去掉琶音/铺底/旋律，避免整首一直在响），副歌按用户选择全上。"""
+    if level == "B":
+        return dict(p)
+    q = dict(p)
+    for k in _VERSE_THIN:
+        q[k] = False
+    if not any(q.get(k) for k in ("drums", "bass", "chords")):
+        return dict(p)                              # 用户只选了轻薄声部，尊重原选择
+    return q
+
+
+def _gain_curve(total: int, start: int, grid: list, levels: list, level_db: float,
+                chorus_db: float, sr: int) -> np.ndarray:
+    base = 10.0 ** (level_db / 20.0)
+    g = np.full(total, base, dtype=np.float32)
+    ramp = max(2, int(0.12 * sr))
+    cur = base
+    for i, (t0, _t1) in enumerate(grid):
+        tgt = base * (10.0 ** (chorus_db / 20.0) if levels[i] == "B" else 1.0)
+        a = max(0, min(total, start + int(round(t0 * sr))))
+        if a - ramp >= 0:
+            g[a - ramp:a] = np.linspace(cur, tgt, ramp, dtype=np.float32)
+        g[a:] = tgt
+        cur = tgt
+    return g
+
+
+def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
+                        level_db: float = -10.0, chorus_db: float = 1.5,
+                        fade_out: float = 2.5, humanize: float = 0.35,
+                        timbres: dict | None = None,
+                        sr: int = PROJECT_SR) -> tuple[dict[str, np.ndarray], dict]:
+    """逐小节对齐版分轨。每小节用自己的和弦 + 真实小节长度渲染，鼓点落在原曲小节线上。"""
+    p = dict(DEFAULT_PARTS)
+    if parts:
+        p.update({k: bool(v) for k, v in parts.items()})
+    on = [k for k, v in p.items() if v]
+    if not on:
+        raise ValueError("至少要选一个声部")
+    dur = float(an.get("duration") or 0.0)
+    if dur <= 0:
+        raise ValueError("分析结果里没有时长")
+    grid = _bar_grid(an, dur)
+    if len(grid) < 1:
+        raise ValueError("没有测到小节网格")
+    total = int(round(dur * sr))
+    start = int(round(grid[0][0] * sr))
+    out = {k: np.zeros((total, 2), dtype=np.float32) for k in on}
+    romans = _bar_chords(an, len(grid))
+    levels = _bar_levels(an, len(grid))
+    tb = timbres or {}
+    groove = an.get("groove") if isinstance(an.get("groove"), dict) else None
+    cache: dict = {}
+    for i, (t0, t1) in enumerate(grid):
+        barsec = max(0.3, t1 - t0)
+        pr = _parts_for_level(levels[i], p)
+        use_on = [k for k in on if pr.get(k)]
+        if not use_on:
+            continue
+        # 整首用同一个整数速度渲染（各小节实际长度差个几毫秒无所谓——落点是按真实拍点算的，
+        # 不会累积漂移），这样才能复用渲染结果，不然 145 个小节要渲染 145 次
+        bpm_q = max(40.0, min(220.0, float(round(float(an.get("bpm") or 120.0)))))
+        key = (romans[i], bpm_q, tuple(sorted((k, bool(pr.get(k))) for k in p)),
+               tuple(sorted((str(a), str(b)) for a, b in tb.items())), round(humanize, 2))
+        got = cache.get(key)
+        if got is None:
+            only = {k: bool(pr.get(k)) for k in p}
+            try:
+                res = arranger.arrange(
+                    bpm_q, str(an["key"]), str(an["scale"]), genre, 1, romans[i], only,
+                    use_samples=True, humanize=humanize, use_instruments=True,
+                    chords_inst=str(tb.get("chords") or "auto"),
+                    lead_inst=str(tb.get("lead") or "auto"),
+                    pad_inst=str(tb.get("pad") or "auto"),
+                    bass_inst=str(tb.get("bass") or "auto"),
+                    groove=groove)
+                got = dict(res["tracks"])
+            except ValueError:
+                got = {}
+            cache[key] = got
+        a = int(round(t0 * sr))
+        if a >= total:
+            break
+        for k in use_on:
+            y = got.get(k)
+            if y is None:
+                continue
+            y = np.asarray(y, dtype=np.float32)
+            if y.ndim == 1:
+                y = np.repeat(y[:, None], 2, axis=1)
+            L = min(y.shape[0], total - a)
+            if L > 0:
+                out[k][a:a + L] += y[:L]           # 尾巴自然溢到下一小节，不做硬切
+    stems = {k: v for k, v in out.items() if float(np.max(np.abs(v))) > 1e-6}
+    if not stems:
+        raise ValueError("编曲没有产出任何声部")
+    g = _gain_curve(total, start, grid, levels, level_db, chorus_db, sr)
+    for k in list(stems):
+        stems[k] *= g[:, None]
+    fo = int(min(total, max(0.2, fade_out) * sr))
+    fi = int(0.05 * sr)
+    for k in list(stems):
+        if fo > 0:
+            stems[k][-fo:] *= (np.linspace(1.0, 0.0, fo, dtype=np.float32) ** 1.2)[:, None]
+        s0 = max(0, start)
+        if s0 + fi < total:
+            stems[k][s0:s0 + fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
+        pk = float(np.max(np.abs(stems[k]))) or 1.0
+        if pk > 0.98:
+            stems[k] *= 0.98 / pk
+    mix = np.zeros((total, 2), dtype=np.float32)
+    for y in stems.values():
+        mix += y
+    mpk = float(np.max(np.abs(mix))) or 1.0
+    if mpk > 0.9:
+        kf = 0.9 / mpk
+        for k in list(stems):
+            stems[k] *= kf
+        mix *= kf
+    meta = _meta(an, p, genre, level_db, chorus_db, start, total, sr,
+                 len(an.get("sections") or []), mix)
+    meta["stems"] = list(stems.keys())
+    meta["align"] = True
+    meta["barCount"] = len(grid)
+    meta["barLenMin"] = round(min(t1 - t0 for t0, t1 in grid), 3)
+    meta["barLenMax"] = round(max(t1 - t0 for t0, t1 in grid), 3)
+    meta["chordChanges"] = sum(1 for i in range(1, len(romans)) if romans[i] != romans[i - 1])
+    return stems, _timeline_meta(meta)

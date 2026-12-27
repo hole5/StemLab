@@ -619,7 +619,8 @@ class Api(BaseHTTPRequestHandler):
             try:
                 with open(cache, "r", encoding="utf-8") as f:
                     cached = json.load(f)
-                if abs(float(cached.get("duration", 0)) - audio_io.duration_of(x, sr)) < 0.2:
+                if abs(float(cached.get("duration", 0)) - audio_io.duration_of(x, sr)) < 0.2 \
+                        and cached.get("beatTimes") and cached.get("chordsPerBar"):
                     an = cached
             except Exception:
                 an = None
@@ -667,10 +668,27 @@ class Api(BaseHTTPRequestHandler):
         }
         t0 = time.time()
         split = bool(payload.get("split"))
+        align = payload.get("align")
+        align = True if align is None else bool(align)
+        use_align = bool(align and an.get("beatTimes"))
         colors = {"drums": "#F472B6", "bass": "#60A5FA", "chords": "#C084FC",
                   "arp": "#34D399", "pad": "#FBBF24", "lead": "#F87171"}
         try:
-            if split:
+            if use_align:
+                # 逐小节对齐版：真实拍点切小节 + 每小节自己的和弦 + 主歌/副歌不同编配
+                stems, meta = autoscore_mod.build_stems_aligned(
+                    an, genre=genre, parts=parts, level_db=level_db,
+                    chorus_db=chorus_db, fade_out=fade_out,
+                    humanize=humanize, timbres=timbres)
+                if not split:
+                    mix = np.zeros_like(next(iter(stems.values())))
+                    for y in stems.values():
+                        mix += y
+                    pk = float(np.max(np.abs(mix))) or 1.0
+                    if pk > 0.9:
+                        mix *= 0.9 / pk
+                    stems = {"mix": mix}
+            elif split:
                 stems, meta = autoscore_mod.build_stems(
                     an, genre=genre, parts=parts, level_db=level_db,
                     chorus_db=chorus_db, fade_out=fade_out,

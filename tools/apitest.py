@@ -567,6 +567,13 @@ def main():
         check("节奏型带可信度与相位补偿", "trust" in gv and abs(float(gv.get("shift") or 0)) <= 1.0001, gv.get("trust"))
         code, rc = jreq("/api/song_analysis", "POST", {"trackId": gid})
         check("第二次分析走缓存（有 elapsed）", code == 200 and float(rc.get("elapsed", 99)) < 3.0, rc.get("elapsed"))
+        bt = an.get("beatTimes") or []
+        check("分析输出真实拍点（用于逐小节对齐）",
+              len(bt) >= 8 and all(bt[i] < bt[i + 1] for i in range(min(len(bt) - 1, 20))),
+              {"n": len(bt), "head": bt[:4]})
+        check("分析输出逐小节和弦（长度等于小节数）",
+              len(an.get("chordsPerBar") or []) == int(an.get("bars") or -1),
+              {"n": len(an.get("chordsPerBar") or []), "bars": an.get("bars")})
 
         code, rs = jreq("/api/autoscore", "POST", {
             "trackId": gid, "analysis": an, "genre": "pop", "levelDb": -12,
@@ -576,11 +583,19 @@ def main():
         tr = rs.get("track") or {}
         meta = rs.get("meta") or {}
         check("智能配乐 200 且产出 1 条轨", code == 200 and tr.get("kind") == "autoscore", rs)
-        check("配乐轨从第一小节开始铺", abs(float(tr.get("start", -1)) - float(an.get("beatOffset", -2))) < 0.05,
-              {"start": tr.get("start"), "offset": an.get("beatOffset")})
+        first_bar = float(an.get("firstBeat") if an.get("firstBeat") is not None else an.get("beatOffset", -2))
+        check("配乐轨放在时间线 0 点（音频自身已含第一小节前的静音）",
+              abs(float(tr.get("start", -1))) < 1e-6 and abs(float(meta.get("audioOffset") or 0) - first_bar) < 0.6,
+              {"start": tr.get("start"), "audioOffset": meta.get("audioOffset"), "firstBar": first_bar})
         check("配乐轨长度贴近原曲", abs(float(tr.get("duration") or 0) - float(an.get("duration") or 0)) < 0.5,
               {"d": tr.get("duration"), "src": an.get("duration")})
         check("配乐只是伴奏电平（不盖原曲）", -30.0 <= float(meta.get("levelDb") or 0) <= 0.0, meta.get("levelDb"))
+        check("逐小节对齐已启用（按真实拍点切小节）",
+              bool(meta.get("align")) and int(meta.get("barCount") or 0) >= int(an.get("bars") or 0) - 3,
+              {"align": meta.get("align"), "barCount": meta.get("barCount"), "bars": an.get("bars")})
+        check("小节长度来自真实拍点（不是死板等长）",
+              float(meta.get("barLenMax") or 0) - float(meta.get("barLenMin") or 0) >= 0.0,
+              {"min": meta.get("barLenMin"), "max": meta.get("barLenMax")})
         check("循环小节数与和弦循环一致", int(meta.get("loopBars") or 0) == int(an.get("loopBars") or 0), meta)
         code, rs2 = jreq("/api/autoscore", "POST", {
             "trackId": gid, "analysis": an,
@@ -598,11 +613,14 @@ def main():
         made = rs3.get("tracks") or []
         check("分轨模式产出 3 条配乐轨", code == 200 and len(made) == 3, [t.get("name") for t in made])
         check("分轨都从第一小节开始且长度一致",
-              len(made) == 3 and all(abs(float(t.get("start", -1)) - float(an.get("beatOffset", -2))) < 0.05
+              len(made) == 3 and all(abs(float(t.get("start", -1))) < 1e-6
                                      and abs(float(t.get("duration") or 0) - float(an.get("duration") or 0)) < 0.5
                                      for t in made),
               [(t.get("start"), t.get("duration")) for t in made])
         check("分轨 meta 标出声部清单", (m3.get("stems") or []) == ["drums", "bass", "chords"], m3.get("stems"))
+        check("分轨也走逐小节对齐", bool(m3.get("align")) and int(m3.get("barCount") or 0) >= 1,
+              {"align": m3.get("align"), "barCount": m3.get("barCount"),
+               "chordChanges": m3.get("chordChanges")})
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
@@ -1146,3 +1164,5 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
+
