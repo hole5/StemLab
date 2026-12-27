@@ -5,7 +5,47 @@
 
 ---
 
-## 一、先说结论
+## 一、路线（已确认：自用不商用）
+
+如果这套模型**只在自己本机用、不对外提供、不发布权重**，许可约束立刻松一大截：
+
+| 数据集 | 自用能不能训 | 说明 |
+|---|---|---|
+| **POP909** | ✅ 可以 | 909 首中文流行，自带逐小节和弦（`chord_midi.txt`）和拍点（`beat_midi.txt`），标注质量最高，**首选** |
+| **Lakh MIDI / Slakh** | ✅ 可以 | 量大（17 万 MIDI），用来扩语汇；不做公开分发就没有版权传播问题 |
+| PDMX | ✅ 可以 | 本来就干净，可混进来做去版权偏差 |
+| 自写 / 自录 MIDI | ✅ 可以 | 风格最贴自己 |
+
+**唯一要守的纪律**：训练出来的 `.onnx` 权重**留在本机，不进仓库、不公开分发**
+（`.gitignore` 已经加了 `models/`、`datasets/`）。这样"训练用了什么数据"不构成对外提供，
+也不会污染 StemLab 本身的商用授权（项目代码仍是 PolyForm NC + 商业授权双轨）。
+
+也就是：**自用选 POP909 打底 + Lakh 扩量；一旦哪天要对外卖这套模型，再换回 PDMX 重训。**
+
+已随附工具：`tools\build_symbolic_dataset.py`（纯标准库，自带 SMF 解析器）
+
+```bat
+:: POP909 原始结构（每首歌一个文件夹）
+python tools\build_symbolic_dataset.py --pop909 D:\datasets\POP909 --out data\datasets\pop909
+
+:: 散放的 .mid
+python tools\build_symbolic_dataset.py --midi D:\datasets\lmd_matched --out data\datasets\lakh
+
+:: 看统计（窗口数 / 每窗音数 / 和弦覆盖率 / 声部占比）
+python tools\build_symbolic_dataset.py --stats data\datasets\pop909
+```
+
+它会输出 8 小节窗口（hop 4）的 `windows.jsonl`：逐小节和弦名、16 格鼓点指纹、
+逐小节能量、以及量化到 1/16 的音符（`slot/pitch/dur/vel/group`）。
+没有 program change 的数据集，会按音区和织体自动猜声部角色（低音/和弦/主旋律）；
+没有和弦文件时，用按时值加权的三和弦拟合猜一个和弦名。
+自测结果（合成 16 小节 MIDI）：3 个窗口、224 音/窗、和弦覆盖率 1.0、声部分布
+drum 312 / lead 192 / bass 96 / chord 72。
+
+---
+
+## 附：如果哪天要对外商用，数据约束长这样
+
 
 | 问题 | 结论 |
 |---|---|
@@ -17,7 +57,7 @@
 
 ---
 
-## 二、数据：这是整件事唯一的高风险点
+## 二、数据选型对照（含对外商用时的风险）
 
 | 数据集 | 许可 | 能不能用于商用训练 | 说明 |
 |---|---|---|---|
@@ -116,3 +156,5 @@ POST /api/melody   { "writer": "model" | "rule" }   // 默认 rule，装了 ONNX
 | 典型用法 | "这首歌再给我加一条对位大提琴" | "给我一段 30 秒 city pop 前奏" |
 
 两者不冲突：ACE-Step 补"没有的东西"，写谱模型改"已有的编曲"。
+
+
