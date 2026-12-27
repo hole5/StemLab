@@ -237,6 +237,7 @@ async function runMelody() {
       bassInst: ($('#melBassInst') && $('#melBassInst').value) || 'bass',
       pad: String($('#melPad') && $('#melPad').value) !== '0',
       padInst: ($('#melPadInst') && $('#melPadInst').value) || 'organ',
+      drums: String($('#melDrums') && $('#melDrums').value) !== '0',
       counter: String($('#melCounter') && $('#melCounter').value) !== '0',
       counterInst: ($('#melCounterInst') && $('#melCounterInst').value) || 'cello',
     });
@@ -253,7 +254,7 @@ async function runMelody() {
     const layTxt = (m.layout && m.layout !== 'solo')
       ? `织体 ${(m.voices || []).join(' + ')}` : '齐奏（单音）';
     const compTxt = m.comp && m.comp !== 'none' ? `，伴奏 ${m.comp}（${m.compNotes} 音）` : '';
-    const lay2 = [m.bass ? '低音线' : '', m.pad ? '和弦垫' : '', m.comp && m.comp !== 'none' ? '节奏型' : '', m.counter ? `对位（${m.counterNotes} 音）` : '']
+    const lay2 = [m.bass ? '低音线' : '', m.pad ? '和弦垫' : '', m.comp && m.comp !== 'none' ? '节奏型' : '', m.drums ? `鼓组（${m.drumNotes} 击）` : '', m.counter ? `对位（${m.counterNotes} 音）` : '']
       .filter(Boolean).join(' + ');
     info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音${keyTxt}，` +
       `${m.musical ? '按拍网格 + 调内音 + 连奏重奏' : '按原始音高轨迹重奏'}，` +
@@ -2689,5 +2690,6 @@ async function boot() {
 }
 
 boot();
+
 
 

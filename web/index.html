@@ -292,8 +292,12 @@
           </select></label>
         </div>
         <div class="grid2">
-          <label class="field"><span>对位副旋律（在主旋律空隙接话）</span><select id="melCounter">
-            <option value="1" selected>加（另一件乐器插空呼应）</option>
+          <label class="field"><span>鼓组（跟原曲鼓点，副歌砸镲 + 段尾过门）</span><select id="melDrums">
+            <option value="1" selected>加</option>
+            <option value="0">不加</option>
+          </select></label>
+          <label class="field"><span>对位副旋律（在主旋律空隙接话，另一件乐器）</span><select id="melCounter">
+            <option value="1" selected>加</option>
             <option value="0">不加</option>
           </select></label>
           <label class="field"><span>对位乐器</span><select id="melCounterInst">
@@ -308,7 +312,7 @@
           </select></label>
         </div>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>
-        <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。<br>编曲层遵循原曲段落强弱：<b>主歌收、副歌放</b>（副歌加高八度铺底、贝斯改八分推动、节奏型加密、对位移到高声部），每个段落收尾自动加一道过门，前奏/尾奏低能量段留白。</p>
+        <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。<br>编曲层遵循原曲段落强弱：<b>主歌收、副歌放</b>（副歌加高八度铺底、贝斯改八分推动、节奏型加密、对位移到高声部），每个段落收尾自动加一道过门，前奏/尾奏低能量段留白。<br>鼓组直接读原曲的鼓点指纹（底鼓/军鼓/踩镲 16 格权重），副歌砸吊镲、最后一遍副歌加花、段尾补四连音过门；正拍略抢 6 ms、反拍略拖 12 ms，四小节一个力度弧线，听起来是人在打而不是网格拼。</p>
       </div>
       <div class="grid2">
         <label class="field"><span>风格</span><select id="arrGenre"></select></label>
@@ -755,4 +759,7 @@
 <script type="module" src="/js/app.js"></script>
 </body>
 </html>
+
+
+
 

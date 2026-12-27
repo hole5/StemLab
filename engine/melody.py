@@ -474,8 +474,15 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "gro
     rng = np.random.default_rng(int(seed) + 17)
     out: list[dict] = []
 
-    def put(t0, t1, midi, vel):
-        jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+    def put(t0, t1, midi, vel, slot=None):
+        # 微演奏细节：正拍略"抢"、反拍略"拖"，中间拍位随机，像人手上的松紧
+        swing = 0.0
+        if slot is not None:
+            if slot % 4 == 0:
+                swing = -0.006
+            elif slot % 4 == 2:
+                swing = 0.012
+        jt = (float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0) + swing
         out.append({"t0": round(max(0.0, t0 + jt), 3),
                     "t1": round(max(t0 + 0.09, t1 + jt), 3),
                     "midi": float(midi),
@@ -506,17 +513,18 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "gro
             # 3) 上下行琶音，每小节反向一次，听感不机械
             seq = [r, th, fi, octv, fi, th] if b % 2 == 0 else [octv, fi, th, r, th, fi]
             gain = 0.60 + 0.50 * en                             # 力度随能量（收/放，跨度约 6 dB）
+            arc = (0.93, 1.02, 1.07, 0.96)[b % 4]               # 四小节乐句力度弧线（人弹的呼吸）
             for j, s in enumerate(keep):
                 nxt = keep[j + 1] if j + 1 < len(keep) else 16
                 accent = 1.15 if s in (0, 8) else (1.0 if w[s] > 0.7 else 0.86)
-                vel = int((82 if lv == "A" else 92) * accent * gain + 12 * w[s])
-                put(t0 + s * step, t0 + nxt * step - 0.02, seq[j % len(seq)], vel)
+                vel = int((82 if lv == "A" else 92) * accent * gain * arc + 12 * w[s])
+                put(t0 + s * step, t0 + nxt * step - 0.02, seq[j % len(seq)], vel, slot=s)
             # 4) 段落收尾过门（fill）：最后一小节最后半拍走一个上行四连音，接下一段
             if plan and plan["end"][b] and b < n - 1 and en > 0.35:
                 run = [th, fi, octv, octv + 2]
                 for k, m in enumerate(run):
                     st = t0 + (12 + k) * step
-                    put(st, t0 + (13 + k) * step - 0.01, m, int(96 + 6 * k))
+                    put(st, t0 + (13 + k) * step - 0.01, m, int(96 + 6 * k), slot=12 + k)
         elif pat == "arp8":
             seq = [r, th, fi, octv, fi, th, r, th]
             for k, m in enumerate(seq):
@@ -608,6 +616,128 @@ def sustain_notes(an: dict, key: str | None, scale: str | None, base: int = 55,
             out.append({"t0": round(t0 + jt, 3), "t1": round(t1 + overlap, 3),
                         "midi": float(m), "vel": int(max(48, min(96, vel)))})
         b = end_b
+    return out
+
+
+def drum_notes(an: dict, plan: dict | None = None, humanize: float = 0.008,
+               seed: int = 31) -> list[dict]:
+    """鼓组轨：直接吃原曲的**逐小节鼓点指纹**（kick/snare/hat 三路 16 格权重）。
+
+    编曲的"高潮感"多半是鼓给的，所以鼓自己也要有段落：
+    - 底鼓、军鼓按原曲权重落点（鼓在哪响就在哪响），副歌补正拍底鼓；
+    - 踩镲：主歌四分/八分，副歌十六分并且强弱交替，段尾换开镲；
+    - **爆点**：每个副歌第一小节砸一记吊镲（crash 49）；
+    - **过门 fill**：段落最后一小节最后一拍，按 小嗵→中嗵→落地嗵 下行收，
+      副歌还要多一拍军鼓加花；
+    - 前奏/尾奏只留踩镲与轻底鼓（留白），尾奏鼓逐小节变轻。
+    GM 键位：36 底鼓 / 38 军鼓 / 40 边击 / 41 落地嗵 / 42 闭镲 / 44 踩镲 / 46 开镲 /
+             48 中嗵 / 49 吊镲 / 51 叮叮镲
+    """
+    g = _bars_grid(an)
+    starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
+    n = min(len(starts), int(nbars or len(starts)))
+    if n <= 0:
+        return []
+    grv = an.get("groove") if isinstance(an.get("groove"), dict) else {}
+    kick = list(grv.get("kick") or [])[:16]
+    snare = list(grv.get("snare") or [])[:16]
+    hat = list(grv.get("hat") or [])[:16]
+    trust = bool(grv.get("trust"))
+    if not (kick or snare or hat):
+        kick = [1.0 if i in (0, 8, 11) else 0.0 for i in range(16)]
+        snare = [1.0 if i in (4, 12) else 0.0 for i in range(16)]
+        hat = [0.8 if i % 2 == 0 else 0.3 for i in range(16)]
+    rng = np.random.default_rng(int(seed))
+    out: list[dict] = []
+
+    def put(t, key, vel, dur=0.18, swing=0.0):
+        jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+        out.append({"t0": round(max(0.0, t + swing + jt), 3),
+                    "t1": round(max(0.05, t + swing + jt + dur), 3),
+                    "midi": float(key), "vel": int(max(18, min(126, vel)))})
+
+    # 最后一个副歌段的小节区间（用来做"最后一遍加花"）
+    last_chorus = None
+    if plan:
+        bs = [b for b in range(n) if plan["level"][b] == "B"]
+        if bs:
+            e_last = max(bs, key=lambda b: plan["e"][b])
+            b0 = e_last
+            while b0 - 1 >= 0 and plan["level"][b0 - 1] == "B":
+                b0 -= 1
+            b1 = e_last
+            while b1 + 1 < n and plan["level"][b1 + 1] == "B":
+                b1 += 1
+            last_chorus = (b0, b1)
+
+    for b in range(n):
+        t0 = float(starts[b])
+        bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
+        step = bar_len / 16.0
+        en = plan["e"][b] if plan else 0.6
+        hot = bool(plan and plan["level"][b] == "B")
+        thin = bool(plan and (plan["intro"][b] or plan["outro"][b]))
+        if trust:
+            kicks = [s for s in range(16) if kick[s] >= 0.45]
+            snares = [s for s in range(16) if snare[s] >= 0.5]
+            hats = [s for s in range(16) if hat[s] >= 0.30]
+        else:
+            kicks = [0, 8, 11]
+            snares = [4, 12]
+            hats = [s for s in range(0, 16, 2)]
+        if thin:
+            # 前奏/尾奏：只留轻踩镲 + 一小节一记底鼓，给后面留空间
+            put(t0, 36, int(58 + 10 * en), 0.3)
+            for s in range(0, 16, 4):
+                put(t0 + s * step, 42, int(48 + 14 * en), 0.09)
+            continue
+        # 底鼓
+        ks = sorted(set(kicks[:4] if hot else kicks[:3] + [0]))
+        for s in ks:
+            accent = 1.12 if s in (0, 8) else 1.0
+            put(t0 + s * step, 36, int((96 if hot else 86) * accent * (0.85 + 0.3 * en)), 0.22)
+        if hot and 8 not in ks:
+            put(t0 + 8 * step, 36, int(100 + 8 * en), 0.22)
+        # 军鼓
+        for s in snares[:3]:
+            put(t0 + s * step, 38, int((100 if hot else 92) * (0.85 + 0.28 * en)), 0.16)
+        if hot:                                         # 副歌军鼓加幽灵音
+            for s in (snares[0] + 3 if snares else 7, 15):
+                if 0 <= s < 16:
+                    put(t0 + s * step, 38, int(58 + 12 * en), 0.1)
+        # 踩镲
+        if hot:
+            for s in range(16):
+                if s % 2 == 0:
+                    put(t0 + s * step, 42, int((74 + 14 * en) * (1.08 if s % 4 == 0 else 0.9)), 0.08)
+                elif hat and hat[s] > 0.5:
+                    put(t0 + s * step, 42, int(52 + 14 * en), 0.06, swing=0.008)
+            if b % 4 == 3:
+                put(t0 + 14 * step, 46, int(86 + 10 * en), 0.34)      # 段内四小节换开镲
+        else:
+            for s in hats[:6]:
+                put(t0 + s * step, 42, int((62 + 16 * en) * (1.06 if s % 4 == 0 else 0.9)), 0.08)
+        # 爆点：副歌第一小节砸吊镲
+        if plan and plan["start"][b] and hot:
+            put(t0, 49, 118, 1.2, swing=-0.006)
+        elif plan and plan["start"][b] and plan["e"][b] > 0.8:
+            put(t0, 51, 96, 0.6)
+        # 过门 fill：段落最后一小节
+        if plan and plan["end"][b] and not thin:
+            toms = [48, 45, 41]
+            n_fill = 4 + (2 if hot else 0)
+            for k in range(n_fill):
+                s = 16 - n_fill + k
+                put(t0 + s * step, toms[min(len(toms) - 1, k * len(toms) // max(1, n_fill))],
+                    int(96 + 6 * k), 0.12)
+            if hot:
+                put(t0 + 15 * step, 38, 106, 0.1)
+        # 最后一遍副歌：末尾两拍再来一串军鼓+嗵鼓加花
+        if last_chorus and plan["end"][b] and last_chorus[0] <= b <= last_chorus[1]:
+            seq = [(38, 100), (45, 104), (48, 108), (41, 112), (38, 116), (49, 120)]
+            for k, (key, vel) in enumerate(seq):
+                s = 8 + k
+                put(t0 + s * step, key, vel, 0.13)
     return out
 
 
@@ -784,6 +914,7 @@ def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
     if pk > 0.7:
         buf *= 0.7 / pk
     return buf if pk > 1e-6 else None
+
 
 
 

@@ -889,6 +889,54 @@ class Api(BaseHTTPRequestHandler):
                 if free:
                     free.remove(pick)
                 plan.append((steps, vlabel, vdb, pick))
+        # 段落能量包络：主旋律与和声声部也随段落起伏（副歌抬、主歌收），不然只有伴奏在动
+        plan_v = melody_mod.energy_plan(an)
+
+        def _env_v(g_lo, g_hi):
+            st = plan_v.get("starts") or []
+            en = plan_v.get("e") or []
+            n = min(len(st), len(en))
+            if n < 2:
+                return None
+            gn = [g_lo + (g_hi - g_lo) * float(en[i]) for i in range(n)]
+            return {"starts": st[:n], "gains": gn}
+
+        env_lead = _env_v(0.90, 1.16)
+        env_harm = _env_v(0.88, 1.10)
+
+        def _ride(y, pl, lo=0.72, hi=1.30):
+            """按小节做力度骑乘：把这条声部的存在感拉回同一水平。
+            人编曲时会在副歌把推子推上去，算法这里等价地补偿"音符稀了/音区低了"的段落。"""
+            st = pl.get("starts") or []
+            if y is None or len(st) < 4:
+                return y
+            chain = np.asarray(y, dtype=np.float32)
+            n = chain.shape[0]
+            sr_ = audio_io.PROJECT_SR
+            mono = chain.mean(1) if chain.ndim > 1 else chain
+            bars = []
+            for i in range(len(st)):
+                a = max(0, min(int(st[i] * sr_), n))
+                b = n if i + 1 >= len(st) else max(0, min(int(st[i + 1] * sr_), n))
+                if b - a > 128:
+                    bars.append(float(np.sqrt(np.mean(mono[a:b] ** 2)) + 1e-9))
+                else:
+                    bars.append(0.0)
+            good = [v for v in bars if v > 1e-4]
+            if len(good) < 3:
+                return y
+            tgt = float(np.median(good))
+            gn = [1.0 if v <= 1e-4 else float(np.clip(tgt / v, lo, hi)) for v in bars]
+            for i in range(1, len(gn) - 1):
+                gn[i] = (gn[i - 1] + 2.0 * gn[i] + gn[i + 1]) / 4.0
+            out = chain.copy()
+            for i in range(len(st)):
+                a = max(0, min(int(st[i] * sr_), n))
+                b = n if i + 1 >= len(st) else max(0, min(int(st[i + 1] * sr_), n))
+                if b > a:
+                    out[a:b] *= gn[i]
+            return out
+
         for vi, (steps, vlabel, vdb, iid) in enumerate(plan):
             vnotes = melody_mod.voice_notes(notes, key_name, scale_name, steps)
             if not vnotes:
@@ -903,7 +951,9 @@ class Api(BaseHTTPRequestHandler):
                 anc = anchor + (mv - m0)
             y = melody_mod.render(vnotes, iid, octave=octave, level=g,
                                   pan=pans[vi % len(pans)], seed=20261227 + vi,
-                                  anchor=None if steps == 0 else anc)
+                                  anchor=None if steps == 0 else anc,
+                                  env=env_lead if steps == 0 else env_harm)
+            y = _ride(y, plan_v)
             if y is None:
                 continue
             if steps == 0 and anchor is None:
@@ -942,8 +992,13 @@ class Api(BaseHTTPRequestHandler):
             n = min(len(st), len(en))
             if n < 2:
                 return None
-            return {"starts": st[:n],
-                    "gains": [g_lo + (g_hi - g_lo) * float(en[i]) for i in range(n)]}
+            gn = [g_lo + (g_hi - g_lo) * float(en[i]) for i in range(n)]
+            # 尾奏渐弱：最后 4 小节线性收到 0.35，让编曲自己"收住"，不是突然断
+            for k in range(4):
+                idx = n - 1 - k
+                if idx >= 0:
+                    gn[idx] *= (0.35 + 0.15 * k)
+            return {"starts": st[:n], "gains": gn}
 
         def _add_layer(layer_notes, iid, kind, tag, db, color, pan=0.0, seed=90, env=None):
             if not layer_notes or len(made) >= 9:
@@ -968,12 +1023,12 @@ class Api(BaseHTTPRequestHandler):
             bnotes = melody_mod.bass_notes(an, key_name, scale_name,
                                            base=max(28, min(43, mel_med - 24)), style="root5",
                                            plan=plan)
-            _add_layer(bnotes, bass_inst, "bass", "低音线", -3.0, "#818CF8", 0.0, 91,
+            _add_layer(bnotes, bass_inst, "bass", "低音线", -3.5, "#818CF8", 0.0, 91,
                        env=_env(0.72, 1.12))
         if pad_on:
             pnotes = melody_mod.sustain_notes(an, key_name, scale_name,
                                               base=max(48, min(62, mel_med - 12)), plan=plan)
-            _add_layer(pnotes, pad_inst, "pad", "和弦垫", -9.0, "#A78BFA", -0.18, 92,
+            _add_layer(pnotes, pad_inst, "pad", "和弦垫", -17.0, "#A78BFA", -0.18, 92,
                        env=_env(0.84, 1.06))
         if comp != "none":
             base_pc = max(40, min(64, mel_med - 12))
@@ -981,8 +1036,16 @@ class Api(BaseHTTPRequestHandler):
                                            plan=plan)
             comp_count = _add_layer(cnotes, comp_inst, "comp",
                                     f"伴奏·{melody_mod.COMP_PATTERNS.get(comp, comp).split('（')[0]}",
-                                    -6.0, "#38BDF8", 0.22, 93,
+                                    -8.0, "#38BDF8", 0.22, 93,
                                     env=_env(0.70, 1.16))
+        # 鼓组：编曲的高潮感一大半靠鼓，最后加，最没空余就先让位给旋律层
+        dr_on = payload.get("drums")
+        dr_on = True if dr_on is None else bool(dr_on)
+        dr_count = 0
+        if dr_on and instruments.get("drums") is not None and len(made) < 9:
+            dnotes = melody_mod.drum_notes(an, plan=plan)
+            dr_count = _add_layer(dnotes, "drums", "drums", "鼓组",
+                                  -2.0, "#F97316", 0.0, 95, env=_env(0.74, 1.02))
         # 对位副旋律：另一件乐器只在主旋律空隙里接话（人工编曲的"呼应"手法）
         cnt_on = payload.get("counter")
         cnt_on = False if cnt_on is None else bool(cnt_on)
@@ -991,7 +1054,7 @@ class Api(BaseHTTPRequestHandler):
             cnotes2 = melody_mod.counter_notes(notes, an, key_name, scale_name,
                                                base=int(max(53, min(64, mel_med - 5))), plan=plan)
             cnt_count = _add_layer(cnotes2, cnt_inst, "counter", "对位",
-                                   -5.0, "#F472B6", -0.3, 94,
+                                   -5.5, "#F472B6", -0.3, 94,
                                    env=_env(0.66, 1.10))
         if not made:
             self._err("渲染失败（乐器采样可能缺失）", 400)
@@ -1010,6 +1073,7 @@ class Api(BaseHTTPRequestHandler):
                              "padInst": pad_inst if pad_on else None,
                              "counter": bool(cnt_on), "counterInst": cnt_inst if cnt_on else None,
                              "counterNotes": cnt_count,
+                             "drums": bool(dr_on) and dr_count > 0, "drumNotes": dr_count,
                              "plan": {"bars": len(plan["e"]),
                                       "chorusBars": sum(1 for x in plan["level"] if x == "B"),
                                       "fills": sum(1 for x in plan["end"] if x) - 1,
@@ -1724,6 +1788,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
 
 
 
