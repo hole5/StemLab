@@ -302,6 +302,113 @@ LAYOUT_VOICES = {
 }
 
 
+ROMAN_DEG = {"i": 0, "ii": 1, "iii": 2, "iv": 3, "v": 4, "vi": 5, "vii": 6, "vii°": 6}
+COMP_PATTERNS = {
+    "none": "不加伴奏",
+    "arp8": "八分琶音（根-三-五-八上下行）",
+    "broken": "四分分解（根 三 五 八 各一拍）",
+    "stab": "切分砸和弦（1、3 拍 + 反拍）",
+    "offbeat": "反拍和弦（每拍后半）",
+    "pad": "长音铺底（每小节一个和弦）",
+}
+
+
+def _bars_grid(an: dict) -> dict:
+    """返回 {"starts": [每小节真实起点秒...], "barSec": 中位小节长度, "n": 小节数}。
+
+    伴奏必须落在**真实小节线上**：BPM 四舍五入到 137.81 后按 barSec 硬乘，
+    146 小节下来能漂两秒，前奏一过就全错开了。
+    """
+    bts = [float(t) for t in (an.get("beatTimes") or [])]
+    bars = int(an.get("bars") or 0)
+    bar_sec = float(an.get("barSeconds") or 0)
+    fb = an.get("firstBeat")
+    starts: list[float] = []
+    if bts and fb:
+        i0 = min(range(len(bts)), key=lambda i: abs(bts[i] - float(fb)))
+        i = i0
+        while i < len(bts):
+            starts.append(bts[i])
+            i += 4
+        diffs = np.diff(np.asarray(starts, dtype=np.float64)) if len(starts) > 2 else np.array([])
+        if not bar_sec:
+            bar_sec = float(np.median(diffs)) if diffs.size else 60.0 / float(an.get("bpm") or 120.0) * 4.0
+        return {"starts": starts, "barSec": bar_sec, "n": bars or len(starts) or 1}
+    origin = float(fb or an.get("beatOffset") or 0.0)
+    bar_sec = bar_sec or (60.0 / float(an.get("bpm") or 120.0) * 4.0)
+    n = max(1, bars or 1)
+    return {"starts": [origin + i * bar_sec for i in range(n)], "barSec": bar_sec, "n": n}
+
+
+def chord_tones(roman: str, key: str | None, scale: str | None,
+                base: int = 48) -> list[float]:
+    """罗马数字和弦 → 三个音（调内三和弦），以 base 附近的根音为基准。"""
+    raw = str(roman or "I").strip().lower().replace("°", "")
+    deg = ROMAN_DEG.get(raw, 0)
+    sc = _scale_set(key, scale)
+    if sc:
+        root_pc, steps = sc
+        pc = (root_pc + steps[deg % len(steps)]) % 12    # 调内第 deg 级音的绝对音高类
+    else:
+        pc = (deg * 2) % 12
+    root = base + ((pc - (base % 12)) % 12)
+    return [float(diatonic_shift(root, key, scale, 0)),
+            float(diatonic_shift(root, key, scale, 2)),
+            float(diatonic_shift(root, key, scale, 4))]
+
+
+def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "arp8",
+               base: int = 48, level_lift: int = 0) -> list[dict]:
+    """按原曲**逐小节和弦**生成节奏型伴奏音符表（不加任何随机，纯规则）。"""
+    pat = str(pattern or "none")
+    if pat == "none":
+        return []
+    chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
+    if not chords:
+        return []
+    g = _bars_grid(an)
+    starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
+    n = min(len(chords), nbars) if nbars else len(chords)
+    n = min(n, len(starts))
+    step = bar_sec / 16.0
+    out: list[dict] = []
+    for b in range(n):
+        tones = chord_tones(chords[b], key, scale, base=base)
+        r, th, fi = tones[0], tones[1], tones[2]
+        t0 = float(starts[b])
+        slots = 16
+        if b + 1 < len(starts):                      # 用真实小节长度，不按 BPM 硬乘
+            bar_len = max(bar_sec * 0.5, float(starts[b + 1]) - t0)
+            step = bar_len / slots
+        else:
+            bar_len = bar_sec
+            step = bar_len / slots
+        def put(slot: int, midi: float, dur_slot: float, vel: int):
+            out.append({"t0": round(t0 + slot * step, 3),
+                        "t1": round(t0 + slot * step + max(0.08, dur_slot * step), 3),
+                        "midi": float(midi),
+                        "vel": max(56, min(118, vel + level_lift))})
+        if pat == "arp8":
+            seq = [r, th, fi, r + 12, fi, th, r, th]           # 上下行八分
+            for k, m in enumerate(seq):
+                put(k * 2, m, 1.55, 92 if k in (0, 4) else 80)
+        elif pat == "broken":
+            for k, m in enumerate([r, th, fi, r + 12]):
+                put(k * 4, m, 3.4, 92 if k == 0 else 82)
+        elif pat == "stab":
+            for slot in (0, 6, 8, 14):
+                for m in (r, th, fi):
+                    put(slot, m, 1.2, 100 if slot in (0, 8) else 86)
+        elif pat == "offbeat":
+            for slot in (2, 6, 10, 14):
+                for m in (r, th, fi):
+                    put(slot, m, 1.1, 90)
+        elif pat == "pad":
+            for m in (r, th, fi, r + 12):
+                put(0, m, 15.4, 74)
+    return out
+
+
 def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
            humanize: float = 0.25, pan: float = 0.0, tail_sec: float = 1.2,
            seed: int = 20261227, sr: int = SR, shift: int | None = None,

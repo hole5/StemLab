@@ -231,6 +231,8 @@ async function runMelody() {
       source: $('#melSource').value,
       musical: String($('#melMusical') && $('#melMusical').value) !== '0',
       layout: ($('#melLayout') && $('#melLayout').value) || 'third5',
+      comp: ($('#melComp') && $('#melComp').value) || 'none',
+      compInst: ($('#melCompInst') && $('#melCompInst').value) || 'piano',
     });
     S = r.state;
     for (const t of (r.tracks || [])) {
@@ -244,9 +246,10 @@ async function runMelody() {
     const keyTxt = m.key ? ` · ${esc(m.key)} ${esc(m.scale || '')}` : '';
     const layTxt = (m.layout && m.layout !== 'solo')
       ? `织体 ${(m.voices || []).join(' + ')}` : '齐奏（单音）';
+    const compTxt = m.comp && m.comp !== 'none' ? `，伴奏 ${m.comp}（${m.compNotes} 音）` : '';
     info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音${keyTxt}，` +
       `${m.musical ? '按拍网格 + 调内音 + 连奏重奏' : '按原始音高轨迹重奏'}，` +
-      `<b>${layTxt}</b>，覆盖 ${m.noteFirst}–${m.noteLast}s，用时 ${r.elapsed}s`;
+      `<b>${layTxt}</b>，覆盖 ${m.noteFirst}–${m.noteLast}s${compTxt}，用时 ${r.elapsed}s`;
     if ($('#melKeyInfo')) {
       $('#melKeyInfo').textContent = m.key ? `${m.key} ${m.scale || ''} · ${m.notes} 音` : '—';
     }

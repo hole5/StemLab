@@ -248,6 +248,25 @@
           <option value="top">主旋律 + 三度上 + 五度上（更亮）</option>
           <option value="solo">齐奏（所有乐器同一条线，单音）</option>
         </select></label>
+        <div class="grid2">
+          <label class="field"><span>伴奏节奏型（用原曲逐小节和弦）</span><select id="melComp">
+            <option value="arp8" selected>八分琶音</option>
+            <option value="broken">四分分解</option>
+            <option value="stab">切分砸和弦</option>
+            <option value="offbeat">反拍和弦</option>
+            <option value="pad">长音铺底</option>
+            <option value="none">不加伴奏</option>
+          </select></label>
+          <label class="field"><span>伴奏乐器</span><select id="melCompInst">
+            <option value="piano" selected>钢琴</option>
+            <option value="epiano">Wurlitzer 电钢</option>
+            <option value="rhodes">Rhodes 电钢</option>
+            <option value="guitar">电吉他</option>
+            <option value="marimba">马林巴</option>
+            <option value="organ">管风琴</option>
+            <option value="cithara">里拉琴</option>
+          </select></label>
+        </div>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>
         <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。</p>
       </div>

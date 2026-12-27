@@ -921,6 +921,29 @@ class Api(BaseHTTPRequestHandler):
                 kind="melody", color=cols[vi % len(cols)], start=0.0))
             if len(made) >= 6:
                 break
+        # 5) 节奏伴奏层：按原曲逐小节和弦生成琶音/切分（规则化，不随机）
+        comp = str(payload.get("comp") or "none")
+        comp_inst = str(payload.get("compInst") or "piano")
+        comp_count = 0
+        if comp != "none" and len(made) < 6:
+            base_pc = int(np.median([n["midi"] for n in notes])) - 12     # 放在旋律下方一个八度
+            base_pc = max(40, min(64, base_pc))
+            cnotes = melody_mod.comp_notes(an, key_name, scale_name, comp, base=base_pc)
+            if cnotes:
+                comp_count = len(cnotes)
+                ci = comp_inst if instruments.get(comp_inst) is not None else insts[0]
+                y = melody_mod.render(cnotes, ci, octave=0, level=base * 0.9,
+                                      pan=0.0, seed=20261227 + 90)
+                if y is not None:
+                    fname = f"{project.new_id('ml')}.wav"
+                    audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y,
+                                       audio_io.PROJECT_SR, 24)
+                    lay = melody_mod.COMP_PATTERNS.get(comp, comp)
+                    lay = lay.split("（")[0]
+                    made.append(project.add_track(
+                        state, name=f"伴奏·{lay}·{arranger.TIMBRE_LABEL.get(ci, ci)} · {tr['name'][:10]}",
+                        file=fname, duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
+                        kind="comp", color="#38BDF8", start=0.0))
         if not made:
             self._err("渲染失败（乐器采样可能缺失）", 400)
             return
@@ -932,6 +955,8 @@ class Api(BaseHTTPRequestHandler):
                              "musical": musical, "key": key_name, "scale": scale_name,
                              "rawNotes": raw_count, "layout": layout,
                              "voices": [v[1] for v in voices][:len(made)],
+                             "comp": comp, "compInst": comp_inst if comp != "none" else None,
+                             "compNotes": comp_count,
                              "noteFirst": notes[0]["t0"] if notes else 0,
                              "noteLast": notes[-1]["t1"] if notes else 0},
                     "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})
