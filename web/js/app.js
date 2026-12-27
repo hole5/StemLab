@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, fmt } from './timeline.js';
+import { openMidi, initMidi } from './midi.js';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -113,6 +114,21 @@ function render(changedTracks = true) {
   }
 }
 
+/* 音符编辑 / 智能混音 的宿主回调：改完音要刷新工程、波形与音频缓存 */
+const midiHost = {
+  get dom() { return document; },
+  toast,
+  onState(st, tid) {
+    if (!st) return;
+    // 音符编辑改的是同一个 wav 文件，峰值缓存与解码缓存都得丢掉才看得到新波形
+    S.tracks.forEach((t) => timeline.peaks.delete(t.file));
+    const tr = (st.tracks || []).find((t) => t.id === tid);
+    if (tr && engine.resolved) engine.resolved.delete(tr.file);
+    S = st;
+    render();
+  },
+};
+
 function renderMixer() {
   const sig = S.tracks.map((t) => `${t.id}:${t.name}:${t.color}`).join('|');
   if (sig === mixerSig) {
@@ -146,6 +162,7 @@ function renderMixer() {
       <div class="strip-foot">
         <button class="msbtn m ${t.mute ? 'on' : ''}">M</button>
         <button class="msbtn s ${t.solo ? 'on' : ''}">S</button>
+        <button class="msbtn n" title="音符编辑（MIDI）：逐音改音高/时值/力度，改完只重渲染受影响的小节">♪</button>
         <span class="strip-db">${(20 * Math.log10(Math.max(0.001, t.gain))).toFixed(1)}</span>
       </div>`;
     el.querySelector('input').addEventListener('input', (e) => {
@@ -155,6 +172,7 @@ function renderMixer() {
     });
     el.querySelector('.m').addEventListener('click', () => applyTrackPatch(t.id, { mute: !t.mute }));
     el.querySelector('.s').addEventListener('click', () => applyTrackPatch(t.id, { solo: !t.solo }));
+    el.querySelector('.n')?.addEventListener('click', () => openMidi(t.id, midiHost));
     box.appendChild(el);
   });
 }
@@ -2647,6 +2665,7 @@ async function boot() {
     },
   });
   bindUI();
+  initMidi(midiHost);
 
   // 先拿工程把轨道画出来：caps 首次要探 Demucs / torch，慢的时候界面不该空着等
   try {

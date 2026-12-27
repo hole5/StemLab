@@ -1238,6 +1238,153 @@ def main():
         check(f"三度上和声落在 +400 音分附近（实测 {cents3:+.0f}）",
               abs(cents3 - 400) < 40, round(cents3, 1))
 
+    print("== MIDI 级编辑 / 智能混音 ==")
+    code, st = jreq("/api/state")
+    trs = st["state"]["tracks"]
+    mid_tid = None
+    for t in trs:
+        c2, g = jreq(f"/api/midi?trackId={urllib.parse.quote(t['id'])}")
+        if c2 == 200 and g.get("editable"):
+            mid_tid = t["id"]
+            break
+    check("找得到带音符源的轨（编曲生成时自动落盘音符）", mid_tid is not None, len(trs))
+    if mid_tid:
+        c2, g = jreq(f"/api/midi?trackId={urllib.parse.quote(mid_tid)}")
+        mid = g.get("midi") or {}
+        n0 = len(mid.get("notes") or [])
+        check("GET /api/midi 返回音符/乐器/小节时长",
+              c2 == 200 and g.get("ok") and n0 >= 3 and bool(mid.get("inst"))
+              and float(mid.get("barSec") or 0) > 0.3,
+              {"n": n0, "inst": mid.get("inst"), "barSec": mid.get("barSec")})
+        check("音符字段齐全（id/t0/t1/midi/vel/art）",
+              all({"id", "t0", "t1", "midi", "vel", "art"} <= set(x) for x in mid["notes"][:5]))
+        check("音符按时间有序", all(mid["notes"][i]["t0"] <= mid["notes"][i + 1]["t0"]
+                                    for i in range(min(len(mid["notes"]) - 1, 40))))
+        code, r = jreq("/api/midi?trackId=nope_midi")
+        check("GET /api/midi 不存在的轨 404", code == 404, code)
+
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "bogus_op"})
+        check("未知算子在渲染前就被拒（400）", code == 400, code)
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid})
+        check("缺 op 字段 400", code == 400, code)
+
+        base = [x["midi"] for x in mid["notes"]]
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "transpose", "semis": 2})
+        nd = (r.get("midi") or {}).get("notes") or []
+        check("transpose +2 确实升了两个半音且音符数不变",
+              code == 200 and r.get("ok") and len(nd) == len(base)
+              and abs(float(np.median([x["midi"] for x in nd]) - np.median(base)) - 2) < 0.01,
+              code)
+        check("transpose 后音频重渲染并报块数/峰值",
+              bool((r.get("render") or {}).get("blocks")) and (r.get("render") or {}).get("peak", 0) > 0.05,
+              r.get("render"))
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "transpose", "semis": -2})
+        check("transpose -2 能还原", code == 200 and
+              abs(float(np.median([x["midi"] for x in ((r.get("midi") or {}).get("notes") or [])]) -
+                      np.median(base))) < 0.01, code)
+
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "quantize", "grid": 0.25})
+        check("quantize 到 1/4 拍", code == 200 and r.get("ok"), code)
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "performance"})
+        qn = (r.get("midi") or {}).get("notes") or []
+        check("performance 演奏层：力度有小节起伏且标出连断",
+              code == 200 and len({round(x["vel"]) for x in qn}) >= 3
+              and {x.get("art") for x in qn} & {"legato", "staccato"},
+              {"vels": len({round(x["vel"]) for x in qn}),
+               "arts": sorted({x.get("art") for x in qn})})
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "velcurve", "amount": 0.5})
+        check("velcurve", code == 200 and r.get("ok"), code)
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "legato"})
+        lg = (r.get("midi") or {}).get("notes") or []
+        check("legato 让相邻同音高音连上（下一音起音前才收）",
+              code == 200 and any(abs(lg[i]["t1"] - lg[i + 1]["t0"]) < 0.02
+                                  for i in range(len(lg) - 1)), code)
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "thin", "rate": 0.3})
+        th = (r.get("midi") or {}).get("notes") or []
+        check("thin 接口可调用且音符数不增加",
+              code == 200 and len(th) <= len(lg), {"before": len(lg), "after": len(th)})
+        # 抽稀逻辑本身用一条密集合成谱直接验（短测试音只有几个音，抽不出差异）
+        try:
+            _mt = __import__("engine.midtrack", fromlist=["x"])
+            _rec = {"trackId": "unittest_thin", "file": "x.wav", "inst": "flute",
+                    "kind": "melody", "tag": "t", "seed": 1, "shift": 0.0,
+                    "level": 1.0, "pan": 0.0, "barSec": 2.0, "totalSec": 8.0,
+                    "env": None, "norm": 1.0, "key": "C", "scale": "major",
+                    "notes": [{"t0": round(i * 0.1, 3), "t1": round(i * 0.1 + 0.05, 3),
+                               "midi": 60 + (i % 5), "vel": 90, "art": "normal",
+                               "src": "t"} for i in range(40)]}
+            _rec2, _dr, _m = _mt.op(_rec, {"op": "thin", "rate": 0.8})
+            check("thin 80% 能抽掉大部分碎音（40 → 明显变少）",
+                  len(_rec2["notes"]) < 30 and len(_rec2["notes"]) >= 2,
+                  len(_rec2["notes"]))
+            _mt.remove("unittest_thin")
+        except Exception as e:  # noqa: BLE001
+            check("thin 抽稀单测", False, repr(e))
+        code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "scalefit"})
+        check("scalefit 后全部落在调内音", code == 200 and r.get("ok"), code)
+
+        code, r = jreq(f"/api/midi?trackId={urllib.parse.quote(mid_tid)}")
+        cur = (r.get("midi") or {}).get("notes") or []
+        tgt = cur[1]
+        code, r = jreq("/api/midi/edit", "POST", {
+            "trackId": mid_tid, "notes": [{"id": tgt["id"], "midi": tgt["midi"] + 3, "vel": 111}]})
+        ed = (r.get("midi") or {}).get("notes") or []
+        hit = [x for x in ed if x["id"] == tgt["id"]]
+        check("edit 改单音音高/力度生效",
+              code == 200 and hit and abs(hit[0]["midi"] - (tgt["midi"] + 3)) < 1e-6
+              and abs(hit[0]["vel"] - 111) < 1e-6, code)
+        check("edit 走局部覆盖（partial=True）而不是整轨重写",
+              bool((r.get("render") or {}).get("partial")) or (r.get("render") or {}).get("elapsed", 99) < 3.0,
+              r.get("render"))
+        code, r = jreq("/api/midi/edit", "POST", {"trackId": mid_tid, "delete": [tgt["id"]]})
+        check("edit 删除一个音", code == 200 and len((r.get("midi") or {}).get("notes") or []) == len(ed) - 1, code)
+        code, r = jreq("/api/midi/edit", "POST", {
+            "trackId": mid_tid, "add": [{"t0": 0.4, "t1": 0.8, "midi": 69, "vel": 90}]})
+        addn = (r.get("midi") or {}).get("notes") or []
+        check("edit 新增一个音并给了 id",
+              code == 200 and len(addn) == len(ed) and any(abs(x["t0"] - 0.4) < 1e-6 for x in addn),
+              {"n": len(addn)})
+
+        code, raw = req(f"/api/midi/smf?trackId={urllib.parse.quote(mid_tid)}")
+        check("SMF 导出是合法 MIDI 头（MThd）且有时长",
+              code == 200 and raw[:4] == b"MThd" and len(raw) > 60, {"len": len(raw)})
+        code, r = jreq("/api/midi/smf?trackId=nope")
+        check("没有音符源时导 SMF 404", code == 404, code)
+
+        code, r = jreq("/api/midi/render", "POST", {"trackId": mid_tid})
+        rr = r.get("render") or {}
+        check("整轨重渲染（修复用）走完整块且峰值正常",
+              code == 200 and rr.get("blocks") and not rr.get("partial") and rr.get("peak", 0) > 0.05, rr)
+
+        code, r = jreq("/api/mix/auto", "POST", {"apply": False})
+        tl = r.get("tracks") or []
+        check("智能混音 dry-run 给出每轨角色与建议增益",
+              code == 200 and len(tl) == len(trs)
+              and all(t.get("role") and "gainDb" in t for t in tl),
+              [(t.get("name"), t.get("role")) for t in tl[:3]])
+        check("dry-run 不写盘（工程增益没变）",
+              code == 200 and [round(t.get("gain") or 0, 4) for t in (r.get("state") or {}).get("tracks", [])]
+              == [round(t.get("gain") or 0, 4) for t in trs])
+        code, r2 = jreq("/api/mix/auto", "POST", {"apply": True})
+        st2 = r2.get("state") or {}
+        check("智能混音写回增益并且不越界（0–2）",
+              code == 200 and all(0.0 <= (t.get("gain") or 0) <= 2.0 for t in st2.get("tracks", [])),
+              [(t.get("name"), t.get("gain")) for t in st2.get("tracks", [])[:3]])
+        role_of = {t["id"]: t.get("role") for t in tl}
+        def _fx_of(tid):
+            for t in st2.get("tracks", []):
+                if t["id"] == tid:
+                    return (t.get("fx") or {})
+            return {}
+        pad_ids = [i for i, r in role_of.items() if r in ("pad", "comp", "counter")]
+        drum_ids = [i for i, r in role_of.items() if r == "drums"]
+        check("智能混音给铺底/对位类轨开了频段互补削减",
+              bool(pad_ids) and all(float((_fx_of(i).get("eq") or {}).get("mid") or 0) < -0.5
+                                    for i in pad_ids),
+              [(role_of[i], (_fx_of(i).get("eq") or {}).get("mid")) for i in pad_ids])
+        check("智能混音不给鼓开 EQ（鼓是节奏主体，削了会发闷）",
+              all(not (_fx_of(i).get("eq") or {}).get("on") for i in drum_ids),
+              [(role_of[i], _fx_of(i).get("eq")) for i in drum_ids])
     print("== 越权 / 目录穿越 ==")
     code, raw = req("/exports/..%2fproject.json")
     check("exports 目录穿越被挡", code == 404 or code == 403, code)

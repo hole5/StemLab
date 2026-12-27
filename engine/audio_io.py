@@ -189,6 +189,63 @@ def write_wav(path: str, x: np.ndarray, sr: int = PROJECT_SR, bits: int = 24) ->
 
 # ---------------------------------------------------------------- 工具
 
+def patch_wav_region(path: str, x: np.ndarray, start_sample: int,
+                     sr: int = PROJECT_SR, bits: int = 24) -> bool:
+    """只改写已有 WAV 的某一段采样（音符级编辑用）。
+
+    整轨 4 分钟 24 bit 重写一次要 1.7 s，改成"只写改动的小节"就是几十毫秒。
+    返回 False 表示文件结构不认识/长度对不上，调用方应该退回整轨重写。
+    """
+    import struct as _struct
+
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8192)
+    except OSError:
+        return False
+    if len(head) < 44 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+        return False
+    pos, doff = 12, None
+    while pos + 8 <= len(head):
+        cid = head[pos:pos + 4]
+        size = _struct.unpack("<I", head[pos + 4:pos + 8])[0]
+        if cid == b"data":
+            doff = pos + 8
+            break
+        pos += 8 + size + (size & 1)
+    if doff is None:
+        return False
+    if x.ndim == 1:
+        x = np.stack([x, x], axis=1)
+    x = np.nan_to_num(x.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    x = np.clip(x, -1.0, 1.0)
+    if bits == 16:
+        payload = (x * 32767.0).astype("<i2").tobytes()
+        width = 2
+    elif bits == 24:
+        v = (x * 8388607.0).astype(np.int32)
+        payload = v.astype("<i4").view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+        width = 3
+    elif bits == 32:
+        payload = (x * 2147483647.0).astype("<i4").tobytes()
+        width = 4
+    else:
+        return False
+    frame = 2 * width
+    off = doff + int(max(0, start_sample)) * frame
+    try:
+        with open(path, "r+b") as f:
+            f.seek(0, os.SEEK_END)
+            if off + len(payload) > f.tell():
+                return False
+            f.seek(off)
+            f.write(payload)
+    except OSError:
+        return False
+    return True
+
 def resample_sinc(x: np.ndarray, sr_in: int, sr_out: int = PROJECT_SR) -> np.ndarray:
     """频域重采样（带限插值），44.1k → 48k 这类转换不会把高频搞糊。
 

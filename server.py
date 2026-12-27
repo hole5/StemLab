@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -16,7 +17,7 @@ import traceback
 import wave
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import numpy as np
 
@@ -25,6 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer, project, samples, tags, tune as tunemod  # noqa: E402
 from engine import analysis as an_mod, autoscore as autoscore_mod  # noqa: E402
 from engine import melody as melody_mod  # noqa: E402
+from engine import midtrack as midtrack_mod  # noqa: E402
+from engine import mixauto as mixauto_mod  # noqa: E402
+from engine import performance as perf_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
 from engine import symbolic as symbolic_mod  # noqa: E402
 
@@ -295,6 +299,10 @@ class Api(BaseHTTPRequestHandler):
                 self._fx_ir(q)
             elif p == "/api/analyze":
                 self._analyze(q)
+            elif p == "/api/midi":
+                self._midi_get(q)
+            elif p == "/api/midi/smf":
+                self._midi_smf(q)
             elif p == "/api/job":
                 self._job_status(q)
             elif p == "/favicon.ico":
@@ -333,6 +341,21 @@ class Api(BaseHTTPRequestHandler):
             elif p == "/api/melody":
                 with WRITE_LOCK:
                     self._melody(self._payload())
+            elif p == "/api/midi/rebuild":
+                with WRITE_LOCK:
+                    self._midi_rebuild(self._payload())
+            elif p == "/api/midi/edit":
+                with WRITE_LOCK:
+                    self._midi_write(self._payload(), "edit")
+            elif p == "/api/midi/ops":
+                with WRITE_LOCK:
+                    self._midi_write(self._payload(), "ops")
+            elif p == "/api/midi/render":
+                with WRITE_LOCK:
+                    self._midi_write(self._payload(), "render")
+            elif p == "/api/mix/auto":
+                with WRITE_LOCK:
+                    self._mix_auto(self._payload())
             elif p == "/api/tune":
                 with WRITE_LOCK:
                     self._tune(self._payload())
@@ -398,7 +421,10 @@ class Api(BaseHTTPRequestHandler):
             if p.startswith("/api/tracks/"):
                 with WRITE_LOCK:
                     state = project.load()
-                    ok = project.delete_track(state, p.rsplit("/", 1)[-1])
+                    tid = p.rsplit("/", 1)[-1]
+                    ok = project.delete_track(state, tid)
+                    if ok:
+                        midtrack_mod.remove(tid)
                     self._json({"ok": ok, "state": state})
             else:
                 self._err("未知接口", 404)
@@ -942,6 +968,8 @@ class Api(BaseHTTPRequestHandler):
             vnotes = melody_mod.voice_notes(notes, key_name, scale_name, steps)
             if not vnotes:
                 continue
+            # 演奏层：重音层级 / 乐句弧线 / 摇摆 / 句尾气口 / 奏法标注
+            perf_mod.apply(vnotes, an, kind="lead" if steps == 0 else "counter")
             g = base * (10.0 ** (vdb / 20.0))
             # 和声声部以主旋律为锚：锚点 = 主旋律绝对音高 + 该声部自身的相对位移，
             # 这样三度下就落在主旋律下方三四度，而不是被乐器音域推到别的八度
@@ -950,26 +978,41 @@ class Api(BaseHTTPRequestHandler):
                 m0 = float(np.median([n["midi"] for n in notes]))
                 mv = float(np.median([n["midi"] for n in vnotes]))
                 anc = anchor + (mv - m0)
+            inst_v = instruments.get(iid)
+            sh = (float(melody_mod._fit_shift(inst_v, vnotes, octave,
+                                              anchor=None if steps == 0 else anc))
+                  if inst_v is not None else 0.0)
             y = melody_mod.render(vnotes, iid, octave=octave, level=g,
                                   pan=pans[vi % len(pans)], seed=20261227 + vi,
-                                  anchor=None if steps == 0 else anc,
+                                  anchor=None if steps == 0 else anc, shift=sh,
                                   env=env_lead if steps == 0 else env_harm)
             y = _ride(y, plan_v)
             if y is None:
                 continue
             if steps == 0 and anchor is None:
-                inst0 = instruments.get(iid)
-                if inst0 is not None:
-                    anchor = float(np.median([n["midi"] for n in vnotes])) + \
-                        float(melody_mod._fit_shift(inst0, vnotes, octave))
+                anchor = float(np.median([n["midi"] for n in vnotes])) + sh
             fname = f"{project.new_id('ml')}.wav"
             audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
             label = arranger.TIMBRE_LABEL.get(iid, iid)
             nm = (f"主旋律·{label}" if steps == 0 else f"和声·{vlabel}·{label}") + f" · {tr['name'][:10]}"
-            made.append(project.add_track(
+            trn = project.add_track(
                 state, name=nm, file=fname,
                 duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
-                kind="melody", color=cols[vi % len(cols)], start=0.0))
+                kind="melody", color=cols[vi % len(cols)], start=0.0)
+            made.append(trn)
+            # 音符当源码存下来：界面上就能逐音改，改完只重渲染受影响的小节
+            try:
+                midtrack_mod.create(
+                    trn, iid, vnotes, kind="melody",
+                    tag="主旋律" if steps == 0 else f"和声·{vlabel}",
+                    level=g, pan=pans[vi % len(pans)], seed=20261227 + vi, shift=sh,
+                    env=env_lead if steps == 0 else env_harm,
+                    bar_sec=_fnum(an.get("barSeconds"), 2.0, 0.8, 12.0),
+                    total=float(audio_io.duration_of(y, audio_io.PROJECT_SR)),
+                    write=False, ref_peak=float(np.max(np.abs(y))),
+                    key=key_name, scale=scale_name)
+            except Exception:
+                traceback.print_exc()
             if len(made) >= 6:
                 break
         # 5) 编曲层：低音线 + 和弦垫 + 节奏型（跟原曲鼓点），三层叠起来才是"有人在编曲"
@@ -1005,19 +1048,34 @@ class Api(BaseHTTPRequestHandler):
             if not layer_notes or len(made) >= 9:
                 return 0
             ci2 = iid if instruments.get(iid) is not None else insts[0]
-            y2 = melody_mod.render(layer_notes, ci2, octave=0,
-                                   level=base * (10.0 ** (db / 20.0)), pan=pan,
-                                   seed=20261227 + seed, env=env)
+            perf_mod.apply(layer_notes, an, kind=kind)     # 演奏层（鼓组只做重音）
+            inst2 = instruments.get(ci2)
+            sh2 = (float(melody_mod._fit_shift(inst2, layer_notes, 0))
+                   if inst2 is not None else 0.0)
+            lvl = base * (10.0 ** (db / 20.0))
+            y2 = melody_mod.render(layer_notes, ci2, octave=0, level=lvl, pan=pan,
+                                   seed=20261227 + seed, shift=sh2, env=env)
             if y2 is None:
                 return 0
             fname = f"{project.new_id('ml')}.wav"
             audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y2,
                                audio_io.PROJECT_SR, 24)
             lb = arranger.TIMBRE_LABEL.get(ci2, ci2)
-            made.append(project.add_track(
+            trn = project.add_track(
                 state, name=f"{tag}·{lb} · {tr['name'][:10]}", file=fname,
                 duration=audio_io.duration_of(y2, audio_io.PROJECT_SR),
-                kind=kind, color=color, start=0.0))
+                kind=kind, color=color, start=0.0)
+            made.append(trn)
+            try:
+                midtrack_mod.create(
+                    trn, ci2, layer_notes, kind=kind, tag=tag, level=lvl, pan=pan,
+                    seed=20261227 + seed, shift=sh2, env=env,
+                    bar_sec=_fnum(an.get("barSeconds"), 2.0, 0.8, 12.0),
+                    total=float(audio_io.duration_of(y2, audio_io.PROJECT_SR)),
+                    write=False, ref_peak=float(np.max(np.abs(y2))),
+                    key=key_name, scale=scale_name)
+            except Exception:
+                traceback.print_exc()
             return len(layer_notes)
 
         if bass_on:
@@ -1100,6 +1158,152 @@ class Api(BaseHTTPRequestHandler):
                              "noteFirst": notes[0]["t0"] if notes else 0,
                              "noteLast": notes[-1]["t1"] if notes else 0},
                     "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})
+
+    # ------------------------------------------------------------ MIDI 级编辑
+    def _midi_get(self, q: dict):
+        tid = (q.get("trackId") or [""])[0]
+        state = project.load()
+        tr = project.find(state, tid or "")
+        if not tr:
+            self._err("轨道不存在", 404)
+            return
+        rec = midtrack_mod.load(tr["id"])
+        inst_info = None
+        if rec:
+            inst = instruments.get(rec.get("inst") or "")
+            inst_info = inst.info() if inst else None
+            # 打开编辑器就在后台把分块渲染补齐：拖动时只改一两块，响应是几十毫秒级
+            threading.Thread(target=midtrack_mod.prewarm, args=(rec,), daemon=True).start()
+        self._json({"ok": True, "track": tr, "midi": rec, "inst": inst_info,
+                    "editable": rec is not None})
+
+    def _midi_rebuild(self, payload: dict):
+        """从这条轨自己的音频里解析出音符，当可编辑的"示意谱"。"""
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        t0 = time.time()
+        kind = str(tr.get("kind") or "audio")
+        if kind == "drums":
+            self._err("鼓组轨不解析旋律音符（一件鼓一条，硬解析出来是乱的），"
+                      "要改鼓请重新生成鼓组", 400)
+            return
+        mono = x.mean(1) if x.ndim > 1 else np.asarray(x, dtype=np.float32)
+        an = None
+        cache = os.path.join(project.DATA, "analysis", f"{tr['id']}.json")
+        if os.path.isfile(cache):
+            try:
+                with open(cache, encoding="utf-8") as f:
+                    an = json.load(f)
+            except Exception:
+                an = None
+        if not an or not an.get("beatTimes"):
+            try:
+                an = an_mod.analyze(x, sr)
+            except ValueError as e:
+                self._err(f"分析失败：{e}", 400)
+                return
+        simplify = _fnum(payload.get("simplify"), 0.5, 0.0, 1.0)
+        tu = tunemod.analyze(mono, sr)
+        notes = melody_mod.extract(tu, an, simplify=simplify)
+        if not notes:
+            self._err("这段音频里没提到稳定音高（纯和弦/噪声轨解析不出来）", 400)
+            return
+        notes = melody_mod.musicalize(notes, an, key=tu.get("key"), scale=tu.get("scale"))
+        role = {"bass": "bass", "pad": "pad", "comp": "comp",
+                "counter": "counter"}.get(kind, "lead")
+        perf_mod.apply(notes, an, kind=role)
+        want = str(payload.get("inst") or "")
+        default_inst = {"bass": "bass", "pad": "organ", "comp": "piano"}.get(kind, "flute")
+        iid = want if instruments.get(want) is not None else default_inst
+        if instruments.get(iid) is None:
+            avail = [k for k in instruments.list_all() if k.get("id")]
+            iid = avail[0]["id"] if avail else ""
+        if not iid:
+            self._err("没有可用的乐器采样库", 400)
+            return
+        rec = midtrack_mod.load(tr["id"]) or {}
+        old_inst = rec.get("inst")
+        rec = midtrack_mod.create(
+            tr, iid, notes, kind=kind, tag="解析谱", level=1.0,
+            pan=float(tr.get("pan") or 0.0), seed=77, shift=0.0, env=None,
+            bar_sec=_fnum(an.get("barSeconds"), 2.0, 0.8, 12.0),
+            total=float(tr.get("duration") or 0.0), write=False,
+            key=tu.get("key"), scale=tu.get("scale"))
+        self._json({"ok": True, "midi": rec, "track": tr,
+                    "meta": {"notes": len(rec["notes"]), "key": tu.get("key"),
+                             "scale": tu.get("scale"), "inst": iid,
+                             "instBefore": old_inst,
+                             "wroteAudio": False},
+                    "elapsed": round(time.time() - t0, 2)})
+
+    def _midi_write(self, payload: dict, mode: str):
+        state = project.load()
+        tr = project.find(state, str(payload.get("trackId") or ""))
+        if not tr:
+            self._err("轨道不存在", 404)
+            return
+        rec = midtrack_mod.load(tr["id"])
+        if rec is None:
+            self._err("这条轨还没有音符源：先点「解析音符」把音频读成音符", 400)
+            return
+        t0 = time.time()
+        try:
+            if mode == "render":
+                dirty, msg = None, "整轨重渲染"
+            elif mode == "edit":
+                rec, dirty = midtrack_mod.patch_notes(
+                    rec, payload.get("notes") or [], payload.get("delete") or [],
+                    payload.get("add") or [])
+                msg = f"音符 {len(rec['notes'])} 个"
+            else:
+                if not str(payload.get("op") or "").strip():
+                    self._err("缺少算子名 op", 400)
+                    return
+                rec, dirty, msg = midtrack_mod.op(rec, payload)
+            res = midtrack_mod.write_track(rec, dirty=dirty,
+                                           force=(mode == "render"))
+        except ValueError as e:
+            self._err(str(e), 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(f"重渲染失败：{e}", 500)
+            return
+        self._json({"ok": True, "midi": rec, "msg": msg, "state": project.load(),
+                    "render": {"blocks": res["blocks"], "peak": round(res["peak"], 3),
+                               "partial": bool(res.get("partial")),
+                               "duration": round(res["duration"], 3),
+                               "elapsed": round(time.time() - t0, 2)}})
+
+    def _midi_smf(self, q: dict):
+        tid = (q.get("trackId") or [""])[0]
+        rec = midtrack_mod.load(tid)
+        if rec is None:
+            self._err("这条轨没有音符源", 404)
+            return
+        data = midtrack_mod.to_smf(rec, rec.get("tag") or "StemLab")
+        # 头必须是 latin-1 能编码的 ASCII：中文名放 filename*（RFC 5987），
+        # 否则 send_header 会抛 UnicodeEncodeError，客户端收到 500 半截响应
+        cn = re.sub(r"[^\w\-]+", "_", str(rec.get("tag") or "")).strip("_") or "stemlab"
+        ascii_name = (cn.encode("ascii", "ignore").decode() or "stemlab")[:40] + ".mid"
+        disp = (f"attachment; filename=\"{ascii_name}\"; "
+                f"filename*=UTF-8''{quote(cn + '.mid')}")
+        self._send(200, data, "audio/midi", {"Content-Disposition": disp})
+
+    def _mix_auto(self, payload: dict):
+        try:
+            res = mixauto_mod.auto_mix(payload)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(f"智能混音失败：{e}", 500)
+            return
+        if not res.get("ok"):
+            self._err(res.get("error") or "智能混音失败", 400)
+            return
+        self._json({"ok": True, "tracks": res["tracks"], "applied": res["applied"],
+                    "state": res.get("state") or project.load()})
 
     # ------------------------------------------------------------ 修音 / 和声
     def _track_audio(self, track_id: str):

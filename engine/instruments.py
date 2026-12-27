@@ -311,6 +311,63 @@ def _load_sample(path: str) -> np.ndarray | None:
 
 # ---------------------------------------------------------------- 乐器
 
+def _tone_by_vel(y: np.ndarray, vel: int) -> np.ndarray:
+    """力度 → 音色亮度（频域一阶倾斜，不需要 scipy）。
+
+    只有单层/两层力度的库才走这里：这些库的采样本身没有音色层次，
+    单靠音量变化会显得"电子"。轻奏压高频（更柔），重奏放到 15 kHz。
+    """
+    n = y.shape[0]
+    if n < 128:
+        return y
+    v = float(max(20, min(124, vel)))
+    cut = 5600.0 * (v / 40.0) ** 0.95
+    cut = float(min(15000.0, max(3800.0, cut)))
+    f = np.fft.rfftfreq(n, 1.0 / SR)
+    resp = 1.0 / np.sqrt(1.0 + (f / cut) ** 4)
+    for c in (0, 1):
+        if y.shape[1] <= c:
+            break
+        spec = np.fft.rfft(y[:, c])
+        y[:, c] = np.fft.irfft(spec * resp, n).astype(np.float32)
+    return y
+
+
+_PLAY_CACHE: dict[tuple, np.ndarray] = {}
+_PLAY_BYTES = {"n": 0.0}
+PLAY_CACHE_MB = 220.0
+
+
+def play_cached(inst: "Instrument", midi: float, vel: int, dur: float,
+                detune_cents: float = 0.0, tail: float = 0.6) -> np.ndarray | None:
+    """带缓存的 play()：同样的音高/力度/时长只算一次。
+
+    编辑时逐次重渲染全靠它——钢琴一条 900 音的轨全量重渲染从 60 s 降到秒级以内。
+    缓存的是"居中声像"的信号，声像在调用方乘上去。
+    """
+    key = (inst.id, round(float(midi), 2), int(vel),
+           round(float(dur or 0.0) * 20.0) / 20.0,       # 时值按 50 ms 分桶，命中率才高
+           round(float(detune_cents), 1), round(float(tail) * 10.0) / 10.0)
+    hit = _PLAY_CACHE.get(key)
+    if hit is not None:
+        return hit
+    y = inst.play(midi, vel, dur, None, 1.0, detune_cents, tail, pan=0.0)
+    if y is None:
+        return None
+    nbytes = float(y.nbytes)
+    while _PLAY_BYTES["n"] + nbytes > PLAY_CACHE_MB * 1024 * 1024 and _PLAY_CACHE:
+        old, _ = next(iter(_PLAY_CACHE.items()))
+        _PLAY_BYTES["n"] -= float(_PLAY_CACHE.pop(old).nbytes)
+    _PLAY_CACHE[key] = y
+    _PLAY_BYTES["n"] += nbytes
+    return y
+
+
+def clear_play_cache() -> None:
+    _PLAY_CACHE.clear()
+    _PLAY_BYTES["n"] = 0.0
+
+
 class Instrument:
     def __init__(self, iid: str, sfz_path: str, regions: list[dict]):
         self.id = iid
@@ -394,6 +451,12 @@ class Instrument:
             amp = 1.0                       # 鼓组样本的响度就是力度，别再乘一遍
         else:
             amp = (max(1, min(127, vel)) / 100.0) ** 1.15
+            # 单层/两层乐器：力度只改音量会显得"电子"——顺带把音色亮度也跟着力度走
+            try:
+                if self.info().get("vel_layers", 1) <= 2:
+                    y = _tone_by_vel(y, vel)
+            except Exception:
+                pass
         amp *= _db_to_gain(r["volume"]) * gain * LIB_TRIM.get(self.id, 1.0)
         pan = r["pan"] if pan is None else pan
         if rng is not None and abs(pan) < 1e-6:
