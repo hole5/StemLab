@@ -26,6 +26,7 @@ from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer
 from engine import analysis as an_mod, autoscore as autoscore_mod  # noqa: E402
 from engine import melody as melody_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
+from engine import symbolic as symbolic_mod  # noqa: E402
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1050,9 +1051,26 @@ class Api(BaseHTTPRequestHandler):
         cnt_on = payload.get("counter")
         cnt_on = False if cnt_on is None else bool(cnt_on)
         cnt_inst = str(payload.get("counterInst") or "cello")
+        # 写谱引擎：rule = 规则对位（默认）；model = 自训条件 MIDI 生成器写这条线
+        writer = str(payload.get("writer") or "rule")
+        writer_err = None
         if cnt_on and notes:
-            cnotes2 = melody_mod.counter_notes(notes, an, key_name, scale_name,
-                                               base=int(max(53, min(64, mel_med - 5))), plan=plan)
+            cnotes2 = None
+            if writer == "model" and symbolic_mod.available():
+                song_dur = float(an.get("duration") or 3600.0)
+                try:
+                    cnotes2 = symbolic_mod.write_song(
+                        an, role="counter", key=key_name, scale=scale_name,
+                        base=int(max(50, min(64, mel_med - 7))), span=26,
+                        temp=float(payload.get("temp") or 0.92), seed=91)
+                    cnotes2 = [n for n in cnotes2 if 0 <= n["t0"] <= song_dur]
+                except Exception as exc:  # noqa: BLE001
+                    writer_err = f"{type(exc).__name__}: {exc}"
+                    cnotes2 = None
+            if not cnotes2:
+                writer = "rule"
+                cnotes2 = melody_mod.counter_notes(notes, an, key_name, scale_name,
+                                                   base=int(max(53, min(64, mel_med - 5))), plan=plan)
             cnt_count = _add_layer(cnotes2, cnt_inst, "counter", "对位",
                                    -5.5, "#F472B6", -0.3, 94,
                                    env=_env(0.66, 1.10))
@@ -1072,7 +1090,7 @@ class Api(BaseHTTPRequestHandler):
                              "bassInst": bass_inst if bass_on else None,
                              "padInst": pad_inst if pad_on else None,
                              "counter": bool(cnt_on), "counterInst": cnt_inst if cnt_on else None,
-                             "counterNotes": cnt_count,
+                             "counterNotes": cnt_count, "writer": writer, "writerErr": writer_err,
                              "drums": bool(dr_on) and dr_count > 0, "drumNotes": dr_count,
                              "plan": {"bars": len(plan["e"]),
                                       "chorusBars": sum(1 for x in plan["level"] if x == "B"),
@@ -1788,6 +1806,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

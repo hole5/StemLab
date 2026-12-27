@@ -240,6 +240,7 @@ async function runMelody() {
       drums: String($('#melDrums') && $('#melDrums').value) !== '0',
       counter: String($('#melCounter') && $('#melCounter').value) !== '0',
       counterInst: ($('#melCounterInst') && $('#melCounterInst').value) || 'cello',
+      writer: ($('#melWriter') && $('#melWriter').value) || 'rule',
     });
     S = r.state;
     for (const t of (r.tracks || [])) {

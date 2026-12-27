@@ -310,6 +310,10 @@
             <option value="ganjo">班卓</option>
             <option value="guitar">民谣吉他</option>
           </select></label>
+          <label class="field"><span>写谱引擎（对位这一轨由谁写）</span><select id="melWriter">
+            <option value="rule" selected>规则对位（稳定）</option>
+            <option value="model">自训模型（实验，需 models/midi_lm.onnx）</option>
+          </select></label>
         </div>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>
         <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。<br>编曲层遵循原曲段落强弱：<b>主歌收、副歌放</b>（副歌加高八度铺底、贝斯改八分推动、节奏型加密、对位移到高声部），每个段落收尾自动加一道过门，前奏/尾奏低能量段留白。<br>鼓组直接读原曲的鼓点指纹（底鼓/军鼓/踩镲 16 格权重），副歌砸吊镲、最后一遍副歌加花、段尾补四连音过门；正拍略抢 6 ms、反拍略拖 12 ms，四小节一个力度弧线，听起来是人在打而不是网格拼。</p>

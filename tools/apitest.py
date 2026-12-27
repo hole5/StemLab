@@ -780,6 +780,17 @@ def main():
               and int(m9.get("drumNotes") or 0) > 0,
               {"names": names9, "drumNotes": m9.get("drumNotes")})
         check("鼓组关闭时不出鼓组轨", not any(nm.startswith("鼓组") for nm in names7), names7)
+        # 写谱引擎：writer=model 但本机没有 models/midi_lm.onnx 时必须安全回落到规则对位
+        code, rl10 = jreq("/api/melody", "POST", {
+            "trackId": lid2b, "insts": ["flute"], "source": "mix", "layout": "solo",
+            "comp": "none", "bass": False, "pad": False, "drums": False,
+            "counter": True, "counterInst": "cello", "writer": "model"})
+        m10 = rl10.get("meta") or {}
+        check("写谱引擎 writer=model 有模型就出模型轨、没模型安全回落规则且不报错",
+              code == 200 and m10.get("writer") in ("rule", "model")
+              and int(m10.get("counterNotes") or 0) > 0,
+              {"writer": m10.get("writer"), "err": m10.get("writerErr"),
+               "counterNotes": m10.get("counterNotes")})
         check("对位副旋律关闭时不出对位轨",
               all(t.get("name") or "" for t in (rl6.get("tracks") or []))
               and not any((t.get("name") or "").startswith("对位")

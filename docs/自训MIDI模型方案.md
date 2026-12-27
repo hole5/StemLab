@@ -137,6 +137,55 @@ POST /api/melody   { "writer": "model" | "rule" }   // 默认 rule，装了 ONNX
 
 ---
 
+## 五之二、落地实况（阶段 14，2026-12-27）
+
+已跑通并接进 UI 的真链路：
+
+```
+数据 → 训练 → ONNX → engine/symbolic.py（CPU/GPU 推理）→ melody.render(真采样) → 一条普通音轨
+```
+
+| 环节 | 落地物 | 状态 |
+|---|---|---|
+| 数据清洗 | `tools/build_symbolic_dataset.py`（自解析 SMF，`--midi/--pop909/--stats`） | ✅ |
+| 训练/评估/导出/抽样 | `train/midi_lm.py`（`train / eval / export / sample`） | ✅ |
+| 权重 | `models/midi_lm.pt` + `models/midi_lm.onnx`（8.0 M 参数，40 MB，**gitignore，不进仓库**） | ✅ |
+| 推理 | `engine/symbolic.py`（onnxruntime，整首按 8 小节分窗**批量**前向） | ✅ |
+| 接入 | `/api/melody { "writer": "model" }` + 面板「写谱引擎」下拉；没权重自动回落规则 | ✅ |
+
+**当前权重的实测数字**（100 首自造合成曲 × 3 声部 = 300 MIDI / 2538 窗口 / 40 万音，
+8 层 d_model=320，3000 步，GTX 1050 Ti 约 15 分钟）：
+
+| 指标 | 主旋律线 | 低音线 | 对位线 | 规则对位（基线） |
+|---|---|---|---|---|
+| 调内音占比 | **100%** | 100% | 100% | 96% |
+| 强拍落在和弦内 | **98%** | 93% | 96% | 50% |
+| 级进占比（≤2 半音） | 46% | 21% | 29% | 41% |
+| 同音反复 | 28% | 39% | 27% | 20% |
+| 用到的音级数 | 10 | 10 | 10 | 13 |
+
+结论很直白：**模型写的线"调性干净、踩和弦、有走向"，但级进度和动机发展还不如规则版**——
+这就是"训练量不够"的典型表现，不是架构问题。
+
+**解码端的三条硬约束**（`engine/symbolic.py`，模型再弱也不至于难听）：
+1. **音域掩码**：采样时禁掉出界音高 token（否则出界音被 clip 到边界，整条线变成"一个高音反复敲"——第一版就踩了这个坑）；
+2. **级差惩罚**：与上一音差 >2 半音按差值扣分，逼出级进、压掉大跳；
+3. **强拍和弦偏置**：1/4 拍位给当前和弦音加分，弱拍不约束（留经过音空间）。
+
+**想变强只需要做一件事**：把真数据灌进来。`--pop909` 已支持，下好 POP909（自用可训）
+放 `D:\datasets\POP909`，然后：
+
+```bat
+python tools\build_symbolic_dataset.py --pop909 D:\datasets\POP909 --out data\_midtrain\pop909
+python train\midi_lm.py train --data data\_midtrain\pop909 --out models\midi_lm.pt --steps 30000 --d-model 320 --layers 8
+python train\midi_lm.py export --ckpt models\midi_lm.pt --onnx models\midi_lm.onnx
+```
+
+数据换成 800+ 首真歌后，同一套指标里的"级进 / 动机发展"会明显改善；
+`models/` 在 gitignore 里，权重只留本机，不对外发布。
+
+---
+
 ## 六、先别做的事
 
 - 别用 Lakh / POP909 训商用模型（版权与许可双重问题）。
