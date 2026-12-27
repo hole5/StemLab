@@ -1050,3 +1050,18 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .auto-block .check span { line-height: 1.4; }
 .auto-block .btn { margin: 4px 0 10px; }
 .auto-block .note { margin-top: 2px; }
+
+/* ---- 主旋律配器：乐器多选标签 ---- */
+.mel-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mel-chips label {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  padding: 4px 9px; border-radius: 999px; font-size: 12px;
+  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.10);
+  color: var(--fg-dim, #c9cdd6); transition: all .15s ease;
+}
+.mel-chips label:hover { border-color: rgba(192,132,252,.55); color: #fff; }
+.mel-chips input { display: none; }
+.mel-chips label.on {
+  background: rgba(192,132,252,.18); border-color: rgba(192,132,252,.75); color: #fff;
+  box-shadow: 0 0 0 1px rgba(192,132,252,.25) inset;
+}

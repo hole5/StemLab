@@ -177,6 +177,29 @@ def make_groove(path, sr=48000, bpm=100.0, bars=8):
     return path
 
 
+def make_lead(path, sr=48000):
+    """造一段单声部旋律（无伴奏）：8 个音、每音 0.5 s，用来测"主旋律提取 + 乐器演奏"。"""
+    notes = [69, 72, 74, 76, 74, 72, 71, 69]          # A4 C5 D5 E5 D5 C5 B4 A4
+    dur = 0.5
+    total = int(len(notes) * dur * sr)
+    t = np.arange(total) / sr
+    x = np.zeros(total, dtype=np.float32)
+    for i, m in enumerate(notes):
+        s0 = int(i * dur * sr)
+        n = int(dur * sr)
+        tt = np.arange(n) / sr
+        f = 440.0 * 2 ** ((m - 69) / 12.0)
+        env = np.minimum(1.0, tt / 0.02) * np.exp(-tt * 2.2)
+        vib = 1.0 + 0.004 * np.sin(2 * np.pi * 5.2 * tt)
+        seg = 0.34 * env * (np.sin(2 * np.pi * f * vib * tt)
+                            + 0.35 * np.sin(4 * np.pi * f * tt)
+                            + 0.12 * np.sin(6 * np.pi * f * tt))
+        x[s0:s0 + n] += seg.astype(np.float32)
+    import soundfile as sf
+    sf.write(path, np.stack([x, x], 1), sr, subtype="PCM_16")
+    return path
+
+
 def make_voice(path, sr=48000):
     """造一段"跑调人声"：A3(220Hz) 唱 1.0s，再唱 55 音分偏高 1.0s，带 3 次谐波与包络。"""
     import math
@@ -636,11 +659,36 @@ def main():
         check("点缀模式标 sparse 且有加花小节", bool(m4.get("sparse")) and int(m4.get("ornaments") or 0) >= 1,
               {"sparse": m4.get("sparse"), "ornaments": m4.get("ornaments")})
         check("点缀模式电平明显更低（不盖原曲）", float(m4.get("peak") or 9) <= 0.5, m4.get("peak"))
+        # 主旋律配器：从原曲提旋律线 → 乐器重新演奏
+        lead = make_lead(os.path.join(TMP, "lead.wav"))
+        code, rl = jreq("/api/tracks?name=leadtest", "POST", open(lead, "rb").read(),
+                        ctype="application/octet-stream")
+        lid = (rl.get("track") or {}).get("id")
+        check("导入测试旋律", code == 200 and lid is not None, rl.get("error"))
+        code, rm = jreq("/api/melody", "POST", {
+            "trackId": lid, "insts": ["flute", "erhu"], "source": "mix",
+            "octave": 0, "simplify": 0.35, "levelDb": -9,
+        })
+        mm = rm.get("meta") or {}
+        mtracks = rm.get("tracks") or []
+        check("主旋律配器 200 且按乐器各出一条轨",
+              code == 200 and len(mtracks) == 2 and all(t.get("kind") == "melody" for t in mtracks),
+              [t.get("name") for t in mtracks])
+        check("提到旋律音符且标出来源", int(mm.get("notes") or 0) >= 3 and bool(mm.get("source")),
+              {"notes": mm.get("notes"), "source": mm.get("source")})
+        check("旋律轨覆盖到最后一个音",
+              bool(mtracks) and float(mtracks[0].get("duration") or 0) >= float(mm.get("noteLast") or 0) - 0.05,
+              {"dur": mtracks[0].get("duration") if mtracks else None,
+               "noteLast": mm.get("noteLast")})
+        code, _ = jreq("/api/melody", "POST", {"trackId": lid, "insts": [], "source": "mix"})
+        check("主旋律配器没选乐器返回 400", code == 400, code)
+        code, _ = jreq("/api/melody", "POST", {"trackId": "nope_id", "insts": ["flute"]})
+        check("主旋律配器轨道不存在返回 404", code == 404, code)
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
-        for x in made + made4:
+        for x in made + made4 + mtracks + [rl.get("track") or {}]:
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 
@@ -1179,6 +1227,8 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
+
 
 
 

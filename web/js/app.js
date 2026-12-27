@@ -176,6 +176,79 @@ function renderAutoTrackOptions() {
     .map((t) => `<option value="${t.id}">${esc(t.name)} · ${fmt(t.duration).slice(0, 5)}</option>`)
     .join('');
   if (S.tracks.some((t) => t.id === prev)) sel.value = prev;
+  const msel = $('#melTrack');
+  if (msel) {
+    const mprev = msel.value;
+    msel.innerHTML = sel.innerHTML;
+    if (S.tracks.some((t) => t.id === mprev)) msel.value = mprev;
+  }
+  renderMelodyInsts();
+}
+
+/* ---- 主旋律配器：乐器多选 + 提取旋律 ---- */
+const MEL_LABEL = {
+  flute: '长笛', sax: '萨克斯', erhu: '二胡', marimba: '马林巴', steeldrum: '钢鼓',
+  piano: '钢琴', epiano: 'Wurlitzer 电钢', rhodes: 'Rhodes 电钢', organ: '管风琴',
+  cello: '大提琴', guitar: '电吉他', ganjo: '班卓琴', cithara: '里拉琴',
+  squidpipes: '风笛', tuba: '大号', bass: '电贝斯',
+};
+const MEL_ORDER = ['flute', 'erhu', 'sax', 'marimba', 'steeldrum', 'cello',
+  'piano', 'epiano', 'rhodes', 'organ', 'guitar', 'ganjo', 'cithara', 'squidpipes'];
+
+function renderMelodyInsts() {
+  const box = $('#melInsts');
+  if (!box) return;
+  const have = new Set((caps.instruments || []).map((i) => i.id));
+  const ids = MEL_ORDER.filter((id) => have.has(id));
+  if (!ids.length) { box.innerHTML = '<span class="note">还没装采样库</span>'; return; }
+  const keep = new Set(Array.from(box.querySelectorAll('input:checked')).map((i) => i.value));
+  box.innerHTML = ids.map((id) => {
+    const on = keep.size ? keep.has(id) : ['flute', 'erhu'].includes(id);
+    return `<label class="${on ? 'on' : ''}"><input type="checkbox" value="${id}"${on ? ' checked' : ''}>` +
+      `${esc(MEL_LABEL[id] || id)}</label>`;
+  }).join('');
+  box.querySelectorAll('label').forEach((lb) => {
+    lb.addEventListener('click', () => setTimeout(() => {
+      const cb = lb.querySelector('input');
+      lb.classList.toggle('on', !!(cb && cb.checked));
+    }, 0));
+  });
+}
+
+async function runMelody() {
+  const id = $('#melTrack').value;
+  if (!id) { toast('先选一条音轨'); return; }
+  const insts = Array.from(document.querySelectorAll('#melInsts input:checked')).map((i) => i.value);
+  if (!insts.length) { toast('至少选一件乐器'); return; }
+  const info = $('#melInfo');
+  busy(true, '正在提取旋律…', (caps.demucs && caps.demucs.available) ? '先分人声（Demucs GPU）再提音高' : '直接在原混音上提音高');
+  try {
+    const r = await api.melody({
+      trackId: id, insts,
+      octave: Number($('#melOctave').value || 0),
+      simplify: Number($('#melSimplify').value || 0.35),
+      levelDb: Number($('#melLevel').value || -9),
+      source: $('#melSource').value,
+    });
+    S = r.state;
+    for (const t of (r.tracks || [])) {
+      const buf = await engine.load(t.file);
+      timeline.setPeaks(t.file, AudioEngine.peaks(buf));
+    }
+    mixerSig = '';
+    render(true);
+    busy(false);
+    const m = r.meta || {};
+    info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音，` +
+      `用 ${(m.insts || []).length} 件乐器演奏（${(m.insts || []).map((i) => MEL_LABEL[i] || i).join(' / ')}），` +
+      `覆盖 ${m.noteFirst}–${m.noteLast}s，用时 ${r.elapsed}s`;
+    toast(`主旋律配器完成 · ${(m.insts || []).length} 条轨 · ${r.elapsed}s`, 'ok');
+  } catch (e) {
+    busy(false);
+    info.className = 'note';
+    info.textContent = '提取失败：' + e.message;
+    toast(`主旋律配器失败：${e.message}`, 'err');
+  }
 }
 
 /* ------------------------------------------------------------------ 轨道改动 */
@@ -2193,6 +2266,15 @@ function bindUI() {
   $('#sepRun').addEventListener('click', runSeparate);
   $('#arrRun').addEventListener('click', runArrange);
   $('#autoRun').addEventListener('click', runAutoscore);
+  if ($('#melRun')) {
+    $('#melRun').addEventListener('click', runMelody);
+    $('#melLevel').addEventListener('input', (e) => {
+      $('#melLevelV').textContent = `${e.target.value} dB`;
+    });
+    $('#melSimplify').addEventListener('input', (e) => {
+      $('#melSimpV').textContent = e.target.value;
+    });
+  }
   $('#autoLevel').addEventListener('input', (e) => {
     $('#autoLevelV').textContent = `${e.target.value} dB`;
   });

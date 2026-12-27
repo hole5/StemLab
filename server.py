@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import ace, arranger, audio_io, dsp, fx as fxmod, instruments, mixer, project, samples, tags, tune as tunemod  # noqa: E402
 from engine import analysis as an_mod, autoscore as autoscore_mod  # noqa: E402
+from engine import melody as melody_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
 
 try:
@@ -328,6 +329,9 @@ class Api(BaseHTTPRequestHandler):
             elif p == "/api/autoscore":
                 with WRITE_LOCK:
                     self._autoscore(self._payload())
+            elif p == "/api/melody":
+                with WRITE_LOCK:
+                    self._melody(self._payload())
             elif p == "/api/tune":
                 with WRITE_LOCK:
                     self._tune(self._payload())
@@ -723,6 +727,150 @@ class Api(BaseHTTPRequestHandler):
         self._json({"ok": True, "track": made[0], "tracks": made,
                     "state": project.load(), "meta": meta,
                     "analysis": an, "elapsed": round(time.time() - t0, 2)})
+
+    # ------------------------------------------------------------ 主旋律配器
+    def _vocal_stem(self, tr: dict, x: np.ndarray, sr: int):
+        """Demucs 人声轨（按音轨缓存），拿不到就返回 None。旋律从人声里提比从混音里提准得多。"""
+        cache = os.path.join(project.DATA, "cache", f"voc_{tr['id']}.npy")
+        if os.path.isfile(cache):
+            try:
+                return np.load(cache).astype(np.float32)
+            except Exception:
+                pass
+        out_dir = os.path.join(project.DATA, "cache", "demucs")
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(project.TRACK_DIR, tr["file"])
+        try:
+            stems = dsp.separate_demucs(path, out_dir, sr)
+        except Exception as e:
+            print("  Demucs 失败:", e)
+            return None
+        v = (stems or {}).get("vocals")
+        if v is None:
+            return None
+        v = np.asarray(v, dtype=np.float32)
+        if v.ndim > 1:
+            v = v.mean(1)
+        try:
+            np.save(cache, v)
+        except Exception:
+            pass
+        return v
+
+    def _melody(self, payload: dict):
+        """主旋律乐器化：把原曲的旋律线提出来，交给指定乐器重新演奏，叠在原曲上。"""
+        tr, x, sr = self._track_audio(payload.get("trackId"))
+        if tr is None:
+            self._err("轨道不存在或文件缺失", 404)
+            return
+        t0 = time.time()
+        want = payload.get("insts")
+        if want is None:
+            want = ["flute"]
+        if not isinstance(want, list):
+            self._err("insts 要是乐器 id 数组", 400)
+            return
+        if not want:
+            self._err("至少选一件乐器", 400)
+            return
+        insts = []
+        for iid in want[:6]:
+            iid = str(iid or "").strip()
+            if iid and iid not in insts and instruments.get(iid) is not None:
+                insts.append(iid)
+        if not insts:
+            self._err("没有可用的乐器（先装采样库）", 400)
+            return
+        octave = int(_fnum(payload.get("octave"), 0.0, -2.0, 2.0))
+        simplify = _fnum(payload.get("simplify"), 0.35, 0.0, 1.0)
+        level_db = _fnum(payload.get("levelDb"), -9.0, -30.0, 6.0)
+        source = str(payload.get("source") or "auto")
+
+        # 1) 旋律素材：优先 Demucs 人声轨，其次原混音
+        src_label = "原混音"
+        mono = None
+        if source != "mix" and dsp.demucs_available():
+            mono_v = self._vocal_stem(tr, x, sr)
+            if mono_v is not None and float(np.max(np.abs(mono_v))) > 1e-4:
+                mono = mono_v
+                src_label = "Demucs 人声轨"
+        if mono is None:
+            mono = np.asarray(x, dtype=np.float32)
+            mono = mono.mean(1) if mono.ndim > 1 else mono
+
+        # 2) 小节/拍点网格：复用已有分析缓存，避免再跑一次 10 秒
+        an = payload.get("analysis") if isinstance(payload.get("analysis"), dict) else None
+        if not an or not an.get("beatTimes"):
+            an = None
+            cache = os.path.join(project.DATA, "analysis", f"{tr['id']}.json")
+            if os.path.isfile(cache):
+                try:
+                    with open(cache, encoding="utf-8") as f:
+                        an = json.load(f)
+                except Exception:
+                    an = None
+            if not an or not an.get("beatTimes"):
+                try:
+                    an = an_mod.analyze(x, sr)
+                except ValueError as e:
+                    self._err(f"分析失败：{e}", 400)
+                    return
+
+        # 3) 提旋律（按参数缓存，同一首歌不同 simplify 各一份）
+        sig = f"{tr['id']}_{'voc' if src_label.startswith('Demucs') else 'mix'}_{round(simplify, 2)}"
+        note_cache = os.path.join(project.DATA, "analysis", f"mel_{sig}.json")
+        notes = None
+        if os.path.isfile(note_cache):
+            try:
+                with open(note_cache, encoding="utf-8") as f:
+                    notes = json.load(f).get("notes")
+            except Exception:
+                notes = None
+        t_tune = 0.0
+        if not notes:
+            ts = time.time()
+            tu = tunemod.analyze(mono, sr)
+            t_tune = time.time() - ts
+            notes = melody_mod.extract(tu, an, simplify=simplify)
+            try:
+                os.makedirs(os.path.dirname(note_cache), exist_ok=True)
+                with open(note_cache, "w", encoding="utf-8") as f:
+                    json.dump({"notes": notes, "source": src_label}, f, ensure_ascii=False)
+            except Exception:
+                pass
+        if not notes:
+            self._err("没提到旋律（这段可能没有稳定音高，试试换人声更清楚的歌）", 400)
+            return
+
+        # 4) 逐件乐器渲染
+        base = 10.0 ** (level_db / 20.0)
+        pans = [-0.28, 0.0, 0.28, -0.45, 0.45, 0.16]
+        state = project.load()
+        made = []
+        for i, iid in enumerate(insts):
+            y = melody_mod.render(notes, iid, octave=octave, level=base,
+                                  pan=pans[i % len(pans)], seed=20261227 + i)
+            if y is None:
+                continue
+            fname = f"{project.new_id('ml')}.wav"
+            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
+            label = arranger.TIMBRE_LABEL.get(iid, iid)
+            col = ["#F87171", "#FBBF24", "#34D399", "#60A5FA", "#C084FC", "#F472B6"][i % 6]
+            made.append(project.add_track(
+                state, name=f"主旋律·{label} · {tr['name'][:10]}", file=fname,
+                duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
+                kind="melody", color=col, start=0.0))
+        if not made:
+            self._err("渲染失败（乐器采样可能缺失）", 400)
+            return
+        project.save(state)
+        self._json({"ok": True, "track": made[0], "tracks": made,
+                    "state": project.load(),
+                    "meta": {"insts": insts, "notes": len(notes), "source": src_label,
+                             "octave": octave, "simplify": simplify, "levelDb": level_db,
+                             "noteFirst": notes[0]["t0"] if notes else 0,
+                             "noteLast": notes[-1]["t1"] if notes else 0},
+                    "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})
 
     # ------------------------------------------------------------ 修音 / 和声
     def _track_audio(self, track_id: str):
