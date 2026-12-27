@@ -382,9 +382,13 @@ def _gain_curve(total: int, start: int, grid: list, levels: list, level_db: floa
 def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
                         level_db: float = -10.0, chorus_db: float = 1.5,
                         fade_out: float = 2.5, humanize: float = 0.35,
-                        timbres: dict | None = None,
+                        timbres: dict | None = None, sparse: bool = False,
                         sr: int = PROJECT_SR) -> tuple[dict[str, np.ndarray], dict]:
-    """逐小节对齐版分轨。每小节用自己的和弦 + 真实小节长度渲染，鼓点落在原曲小节线上。"""
+    """逐小节对齐版分轨。每小节用自己的和弦 + 真实小节长度渲染，鼓点落在原曲小节线上。
+
+    sparse=True 是"点缀/加花"模式：不铺满，只在每 4 小节末和副歌奇数小节的后半段塞一小句
+    短乐句（琶音/旋律），其余全留白——给已经很满的成品歌加层次用。
+    """
     p = dict(DEFAULT_PARTS)
     if parts:
         p.update({k: bool(v) for k, v in parts.items()})
@@ -405,9 +409,25 @@ def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
     tb = timbres or {}
     groove = an.get("groove") if isinstance(an.get("groove"), dict) else None
     cache: dict = {}
+    n_bars = len(grid)
+    ornaments = 0
     for i, (t0, t1) in enumerate(grid):
         barsec = max(0.3, t1 - t0)
-        pr = _parts_for_level(levels[i], p)
+        if sparse:
+            # 只在少数小节加一句，别跟原曲抢
+            pr = {k: False for k in p}
+            hit_this = (i % 4 == 2) or (levels[i] == "B" and i % 2 == 1)
+            if hit_this:
+                pr["arp"] = True if "arp" in p else False
+                pr["lead"] = bool(p.get("lead"))
+                if not (pr["arp"] or pr["lead"]):
+                    pr["arp"] = True
+                ornaments += 1
+        else:
+            pr = _parts_for_level(levels[i], p)
+        thin = (not sparse) and levels[i] != "B"
+        crash = (not sparse) and i > 0 and levels[i] == "B" and levels[i - 1] != "B"
+        fill = (not sparse) and (((i + 1 < n_bars) and levels[i + 1] != levels[i]) or i % 8 == 7)
         use_on = [k for k in on if pr.get(k)]
         if not use_on:
             continue
@@ -415,7 +435,8 @@ def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
         # 不会累积漂移），这样才能复用渲染结果，不然 145 个小节要渲染 145 次
         bpm_q = max(40.0, min(220.0, float(round(float(an.get("bpm") or 120.0)))))
         key = (romans[i], bpm_q, tuple(sorted((k, bool(pr.get(k))) for k in p)),
-               tuple(sorted((str(a), str(b)) for a, b in tb.items())), round(humanize, 2))
+               tuple(sorted((str(a), str(b)) for a, b in tb.items())), round(humanize, 2),
+               bool(crash), bool(fill), bool(thin))
         got = cache.get(key)
         if got is None:
             only = {k: bool(pr.get(k)) for k in p}
@@ -427,7 +448,7 @@ def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
                     lead_inst=str(tb.get("lead") or "auto"),
                     pad_inst=str(tb.get("pad") or "auto"),
                     bass_inst=str(tb.get("bass") or "auto"),
-                    groove=groove)
+                    groove=groove, crash=crash, fill=fill, thin=thin)
                 got = dict(res["tracks"])
             except ValueError:
                 got = {}
@@ -443,6 +464,16 @@ def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
             if y.ndim == 1:
                 y = np.repeat(y[:, None], 2, axis=1)
             L = min(y.shape[0], total - a)
+            if sparse:
+                # 只留小节后 45%，前面全留白，避免"又变成一条长音"
+                cut = int(L * 0.55)
+                L -= cut
+                if L > 64:
+                    y = y[cut:]
+                    m = min(int(0.02 * sr), L)
+                    y[:m] *= np.linspace(0.0, 1.0, m, dtype=np.float32)[:, None]
+                else:
+                    continue
             if L > 0:
                 out[k][a:a + L] += y[:L]           # 尾巴自然溢到下一小节，不做硬切
     stems = {k: v for k, v in out.items() if float(np.max(np.abs(v))) > 1e-6}
@@ -479,4 +510,8 @@ def build_stems_aligned(an: dict, genre: str = "pop", parts: dict | None = None,
     meta["barLenMin"] = round(min(t1 - t0 for t0, t1 in grid), 3)
     meta["barLenMax"] = round(max(t1 - t0 for t0, t1 in grid), 3)
     meta["chordChanges"] = sum(1 for i in range(1, len(romans)) if romans[i] != romans[i - 1])
+    meta["sparse"] = bool(sparse)
+    meta["ornaments"] = int(ornaments)
+    meta["fills"] = sum(1 for i in range(len(grid))
+                        if ((i + 1 < len(grid) and levels[i + 1] != levels[i]) or i % 8 == 7))
     return stems, _timeline_meta(meta)

@@ -562,6 +562,7 @@ async function runAutoscore() {
       levelDb, chorusDb: 1.5, fadeOut: 2.5, humanize: 0.35,
       split: !!($('#autoSplit') && $('#autoSplit').checked),
       align: !!($('#autoAlign') && $('#autoAlign').checked),
+      sparse: !!($('#autoMode button.on[data-v="ornament"]')),
       chordsInst: pick('autoChordsInst'), bassInst: pick('autoBassInst'),
       padInst: pick('autoPadInst'), leadInst: pick('autoLeadInst'),
     });
@@ -2196,6 +2197,9 @@ function bindUI() {
     $('#autoLevelV').textContent = `${e.target.value} dB`;
   });
   // 乐器选择模式：自动智能选 / 我来选
+  $$('#autoMode button').forEach((b) => b.addEventListener('click', () => {
+    $$('#autoMode button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
   $$('#autoPickMode button').forEach((b) => b.addEventListener('click', () => {
     $$('#autoPickMode button').forEach((x) => x.classList.toggle('on', x === b));
     const manual = b.dataset.v === 'manual';

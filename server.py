@@ -670,6 +670,7 @@ class Api(BaseHTTPRequestHandler):
         split = bool(payload.get("split"))
         align = payload.get("align")
         align = True if align is None else bool(align)
+        sparse = bool(payload.get("sparse"))
         use_align = bool(align and an.get("beatTimes"))
         colors = {"drums": "#F472B6", "bass": "#60A5FA", "chords": "#C084FC",
                   "arp": "#34D399", "pad": "#FBBF24", "lead": "#F87171"}
@@ -679,7 +680,7 @@ class Api(BaseHTTPRequestHandler):
                 stems, meta = autoscore_mod.build_stems_aligned(
                     an, genre=genre, parts=parts, level_db=level_db,
                     chorus_db=chorus_db, fade_out=fade_out,
-                    humanize=humanize, timbres=timbres)
+                    humanize=humanize, timbres=timbres, sparse=sparse)
                 if not split:
                     mix = np.zeros_like(next(iter(stems.values())))
                     for y in stems.values():
@@ -1428,3 +1429,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

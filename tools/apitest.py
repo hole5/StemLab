@@ -621,11 +621,26 @@ def main():
         check("分轨也走逐小节对齐", bool(m3.get("align")) and int(m3.get("barCount") or 0) >= 1,
               {"align": m3.get("align"), "barCount": m3.get("barCount"),
                "chordChanges": m3.get("chordChanges")})
+        # 点缀加花模式：不铺满，只在少数小节塞短乐句
+        code, rs4 = jreq("/api/autoscore", "POST", {
+            "trackId": gid, "analysis": an, "genre": "pop", "levelDb": -12, "split": True,
+            "sparse": True,
+            "parts": {"drums": True, "bass": True, "chords": True, "arp": True,
+                      "pad": False, "lead": True},
+        })
+        m4 = rs4.get("meta") or {}
+        made4 = rs4.get("tracks") or []
+        check("点缀模式只产出琶音/旋律两类短句",
+              code == 200 and set(m4.get("stems") or []) <= {"arp", "lead"} and len(made4) >= 1,
+              m4.get("stems"))
+        check("点缀模式标 sparse 且有加花小节", bool(m4.get("sparse")) and int(m4.get("ornaments") or 0) >= 1,
+              {"sparse": m4.get("sparse"), "ornaments": m4.get("ornaments")})
+        check("点缀模式电平明显更低（不盖原曲）", float(m4.get("peak") or 9) <= 0.5, m4.get("peak"))
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
-        for x in made:
+        for x in made + made4:
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 
@@ -1164,5 +1179,6 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
 
 

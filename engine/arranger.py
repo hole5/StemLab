@@ -329,7 +329,8 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
             use_samples: bool = True, humanize: float = 0.35,
             use_instruments: bool = True, chords_inst: str = "auto",
             lead_inst: str = "auto", pad_inst: str = "auto",
-            bass_inst: str = "auto", groove: dict | None = None) -> dict:
+            bass_inst: str = "auto", groove: dict | None = None,
+            crash: bool = False, fill: bool = False, thin: bool = False) -> dict:
     key_pc = NOTES.get(key, 0)
     scale = SCALES.get(scale_name, SCALES["major"])
     pat = dict(PATTERNS.get(genre, PATTERNS["pop"]))
@@ -395,6 +396,7 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
     bass_id = _pick_id(bass_inst, "bass")
 
     kick, snare, hat, hat_o, clap = _kick(), _snare(), _hat(False), _hat(True), _clap()
+    cym = _hat(True) * np.float32(0.9)                  # 没装真吊镲时的兜底：长开镲拉长
     src = {}
     if use_samples:
         try:
@@ -514,31 +516,36 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
                 sw = pat["swing"] * step * (0.5 if s % 8 == 4 else 1.0)
                 put(tracks["drums"], t0 + s * step + sw + jit(0.010),
                     sig, 1.62, pan=0.0)
-            if b % 4 == 3:
+            if b % 4 == 3 and not thin:
                 v = vel(96, 10)
                 sig = hit("clap", clap, v)
                 put(tracks["drums"], t0 + 12 * step + jit(0.008),
                     clap if sig is None else sig, 0.72, pan=0.0)
-            for i, s in enumerate(pat["hat"]):
+            hat_steps = [s for s in pat["hat"] if (s % 4 == 0) or not thin]
+            for i, s in enumerate(hat_steps):
                 sw = pat["swing"] * step if (s % 4 == 0 and s % 8 != 0) else 0.0
                 v = vel(84 if i % 2 else 70, 16)     # 正反拍本来就是轻重交替
                 sig = drum_hit(42, "hat", hat, v, dur=0.16, tail=0.10)
                 put(tracks["drums"], t0 + s * step + sw + jit(0.012),
-                    sig, 0.98 if i % 2 else 0.72, pan=0.0)
-            for s in pat["open"]:
-                v = vel(88, 12)
-                sig = drum_hit(46, "ohat", hat_o, v, dur=0.55, tail=0.55)
-                put(tracks["drums"], t0 + s * step + jit(0.010),
-                    sig, 0.80, pan=0.0)
-            # 每 8 小节一次过门：高音通鼓 → 低音通鼓 → 军鼓，力度递减
-            if b % 8 == 7:
-                fill = ((48, "htom"), (41, "ltom"), (38, "snare"))
-                for i, s in enumerate((13, 14, 15)):
-                    key, kind = fill[i]
-                    v = vel(int(84 - 10 * i), 8)
+                    sig, (0.98 if i % 2 else 0.72) * (0.86 if thin else 1.0), pan=0.0)
+            if not thin:
+                for s in pat["open"]:
+                    v = vel(88, 12)
+                    sig = drum_hit(46, "ohat", hat_o, v, dur=0.55, tail=0.55)
+                    put(tracks["drums"], t0 + s * step + jit(0.010),
+                        sig, 0.80, pan=0.0)
+            if crash:                                   # 段落起点：吊镲铺开
+                sig = drum_hit(49, "crash", cym, 104, dur=1.6, tail=1.8)
+                put(tracks["drums"], t0 + jit(0.004), sig, 0.92, pan=0.06)
+            # 过门：段落末小节最后一拍 16 分推进（逐小节渲染时 b%8 永远不成立，靠 fill 显式给）
+            if fill or b % 8 == 7:
+                seq = ((48, "htom"), (41, "ltom"), (38, "snare"), (38, "snare"))
+                for i, s in enumerate((12, 13, 14, 15)):
+                    key, kind = seq[i]
+                    v = vel(int(76 + 10 * i), 8)         # 后两下更重，才有推进感
                     sig = drum_hit(key, kind, snare, v, dur=0.38, tail=0.40)
                     put(tracks["drums"], t0 + s * step + jit(0.010),
-                        sig, 1.05 - 0.15 * i, pan=0.0)
+                        sig, 0.88 + 0.10 * i, pan=(0.0 if i < 2 else 0.08))
 
         # ---- 贝斯（电贝斯 / 大号，按音色选择）
         if parts.get("bass", True):
@@ -662,3 +669,4 @@ def arrange(bpm: float, key: str, scale_name: str, genre: str, bars: int,
 
 PART_LABEL = {"drums": "鼓组", "bass": "贝斯", "chords": "和弦铺底", "arp": "琶音",
               "pad": "弦乐铺底", "lead": "旋律线"}
+
