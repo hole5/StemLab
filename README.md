@@ -588,7 +588,7 @@ StemLab/
 │  ├─ cache\            智能配乐的循环单元缓存（loop_*.npy）
 │  ├─ settings.json     AI 服务地址等设置
 │  └─ project.json      当前工程
-├─ docs\                ACE-Step接入.md / 自训MIDI模型方案.md + 界面截图
+├─ docs\                ACE-Step接入.md / 自训MIDI模型方案.md / 设计-MIDI级编辑与智能混音.md + 界面截图
 └─ tools\               selftest / apitest / probe / probe_origin / probe_ffmpeg / fetch_ffmpeg / fetch_samples / fetch_instruments / mock_ace
 ```
 
