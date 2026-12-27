@@ -329,9 +329,31 @@ def estimate_chord(notes_in_bar: list) -> str | None:
     return _NAMES[best[1]] + ("m" if best[2] else "")
 
 
+def _mono_melody(notes: list) -> list:
+    """把多声部缩成一条单声部旋律线（POP909 用）。
+
+    POP909 的 ch0/ch1 是"主旋律 + 副旋律/过门"，ch2 是伴奏（和弦+低音，多声部）。
+    单声部模型只能吃一条线，所以：只取 ch0/ch1，且**不允许重叠**——
+    按起音时间排序，若与已保留的音重叠就丢掉（同时起音时保留最高的那个）。
+    """
+    cand = [n for n in notes if n[4] != 2]
+    cand.sort(key=lambda n: (n[0], -n[2]))
+    out = []
+    last_end = -1.0
+    for a, b, p, v, ch in cand:
+        if a < last_end - 1e-6:
+            continue
+        out.append((a, b, p, v, ch))
+        last_end = max(b, a + 1e-3)
+    return out
+
+
 def build_windows(parsed: dict, path: str, bars: int = 8, hop: int = 4,
                   pop909: dict | None = None, grid: int = 16) -> list[dict]:
-    notes = parsed["notes"]
+    notes_all = parsed["notes"]
+    notes = notes_all
+    if pop909 is not None:
+        notes = _mono_melody(notes_all)
     if len(notes) < 16:
         return []
     bpm = parsed["bpm"]
@@ -345,12 +367,17 @@ def build_windows(parsed: dict, path: str, bars: int = 8, hop: int = 4,
         return []
 
     guessed = {} if parsed["programs"] else guess_channel_groups(notes)
+    if pop909 is not None:
+        # 缩成单声部后所有音都属于"主旋律"这一角色（模型只写单声部线条）
+        guessed = {ch: "lead" for ch in {n[4] for n in notes}}
+        for k in list(parsed["programs"].keys()):
+            guessed[str(k)] = "lead"
 
     # 逐小节鼓点指纹 + 密度
     groove = [[0.0] * grid for _ in range(total_bars)]
     energy = [0.0] * total_bars
     per_bar = [[] for _ in range(total_bars)]
-    for a, b, p, v, ch in notes:
+    for a, b, p, v, ch in notes_all:
         ba = int((a - t0) / bar_sec)
         if not (0 <= ba < total_bars):
             continue
@@ -529,3 +556,4 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -274,6 +274,16 @@ def cmd_train(args) -> int:
         if step % args.log_every == 0 or step == 1:
             print(f"step {step:5d}  loss {loss.item():.4f}  pitch {loss_p.item():.4f}  "
                   f"chord {float(loss_c) if not isinstance(loss_c, float) else 0:.4f}")
+        # 长跑中途落盘：断了不至于全丢（覆盖同一个 out，加载时看 meta.steps）
+        if getattr(args, "save_every", 0) and step % args.save_every == 0:
+            os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+            torch.save({"state": net.state_dict(),
+                        "config": {"d_model": args.d_model, "layers": args.layers,
+                                   "heads": args.heads, "bars": args.bars, "feat_dim": 18},
+                        "meta": {"samples": len(samples), "windows": len(windows),
+                                 "steps": step, "partial": True}},
+                       args.out)
+            print(f"  已落盘 {args.out}（第 {step} 步，长跑中途备份）")
 
     # 验证：teacher forcing 下的音高准确率 + 和弦命中
     net.eval()
@@ -411,6 +421,8 @@ def main(argv=None) -> int:
     t.add_argument("--device", default="auto")
     t.add_argument("--log-every", type=int, default=50)
     t.add_argument("--resume", default="", help="从已有 checkpoint 续训（结构取 ckpt 里的）")
+    t.add_argument("--save-every", dest="save_every", type=int, default=0,
+                   help="每 N 步覆盖保存一次（长跑防中断丢进度，0=只在结束时保存）")
     t.set_defaults(func=cmd_train)
 
     e = sub.add_parser("eval", help="看 checkpoint 与数据")
@@ -437,5 +449,6 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 
