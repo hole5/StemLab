@@ -133,6 +133,7 @@ def write_song(an: dict, role: str = "lead", bars: int = 8, bar0s: list[int] | N
     hi = min(108, int(base + span / 2))
 
     toks = np.zeros((B, N), dtype=np.int64)
+    onset_conf = np.zeros((B, N))
     vocab = 129
     # 采样掩码：只允许休止 + 音域内的音高 token。模型若吐出超范围音，
     # 后面再 clip 会把它压到上下边界，整条线变成"一个高音反复敲"——必须先禁掉。
@@ -160,9 +161,26 @@ def write_song(an: dict, role: str = "lead", bars: int = 8, bar0s: list[int] | N
         logits -= logits.max(axis=1, keepdims=True)
         p = np.exp(logits)
         p /= p.sum(axis=1, keepdims=True)
+        onset_conf[:, i] = 1.0 - p[:, 0]                 # 这一格"要出声"的把握
         cdf = np.cumsum(p, axis=1)
         u = rng.random((B, 1))
         toks[:, i] = (cdf < u).sum(axis=1)
+
+    # 疏密控制：模型会比人更"话多"，整首十六分全填满就没有乐句了。
+    # 按原曲逐小节能量 + 鼓点权重给每小节定落点数（低能量 3 个、高潮 7 个），
+    # 只在候选里留把握最大的那几个，其余改成休止。
+    for b in range(B):
+        for bar in range(N // GRID):
+            s0 = bar * GRID
+            e = float(feats[b, s0, 13])
+            groove = feats[b, s0:s0 + GRID, 12].astype(np.float64)
+            k = int(max(3, min(7, round(3 + 4 * e))))
+            score = onset_conf[b, s0:s0 + GRID] * (0.55 + 0.45 * groove)
+            order = np.argsort(-score)
+            keep = order[:k]
+            for s in range(GRID):
+                if s not in keep:
+                    toks[b, s0 + s] = 0
     full = sess.run(None, {"pitch_in": toks, "feats": feats})
     durs, vels = full[1], full[2]
 

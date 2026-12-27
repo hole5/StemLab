@@ -716,14 +716,15 @@ StemLab 已经内置了对接面板，**不需要改任何代码**：顶栏「AI
 - 接口：`POST /api/melody { "writer": "model" }`，返回 `meta.writer` 注明实际用的是 rule 还是 model，
   出错会把原因写进 `meta.writerErr`，不会静默。
 - 推理：`engine/symbolic.py`，onnxruntime，**整首按 8 小节分窗批量前向**，配乐跟着原曲逐小节和弦、
-  鼓点指纹和段落能量走；采样时有三条音乐约束（音域掩码、级差惩罚、强拍和弦偏置）。
-- 训练：`train/midi_lm.py train / eval / export / sample`；数据清洗：`tools/build_symbolic_dataset.py`
-  （`--midi` / `--pop909` / `--stats`）。
+  鼓点指纹和段落能量走；采样时有四条音乐约束（音域掩码、级差惩罚、强拍和弦偏置、**疏密控制**——
+  每小节只留 3~7 个落点，乐句之间留气口）。
+- 训练：`train/midi_lm.py train / eval / export / sample`，支持 `--resume` 断点续训；
+  数据清洗：`tools/build_symbolic_dataset.py`（`--midi` / `--pop909` / `--stats`）。
 - 权重在 `models/`（已在 `.gitignore`，**不发布**）；许可与数据纪律、实测指标见
   **[`docs\自训MIDI模型方案.md`](docs/自训MIDI模型方案.md)** 的「五之二、落地实况」。
 
-一句话结论：**现版权重（8M 参数、100 首合成曲训练）调性干净、强拍 98% 落在和弦内，但级进与动机发展
-还不如规则版**——它缺的是真数据，不是架构；把 POP909 灌进去重训即可变强。
+一句话结论：**现版权重（10M 参数、续训到 7500 步）调性干净、强拍 89~97% 落在和弦内、乐句密度接近人编曲，
+但级进与动机发展还不如规则版**——它缺的是真数据，不是架构；把 POP909 灌进去重训即可变强。
 
 ## 关于音色：采样库 vs 生成模型
 

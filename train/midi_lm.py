@@ -201,14 +201,29 @@ def cmd_train(args) -> int:
     cut = max(1, int(len(samples) * 0.95))
     train_s, val_s = samples[:cut], samples[cut:] or samples[:1]
 
+    # 断点续训：checkpoint 里的结构参数优先（否则权重对不上）
+    resumed = None
+    if getattr(args, "resume", ""):
+        ck = torch.load(args.resume, map_location="cpu")
+        cfg = ck.get("config") or {}
+        args.d_model = int(cfg.get("d_model", args.d_model))
+        args.layers = int(cfg.get("layers", args.layers))
+        args.heads = int(cfg.get("heads", args.heads))
+        args.bars = int(cfg.get("bars", args.bars))
+        resumed = ck
+        print(f"续训自 {args.resume}（结构 d_model={args.d_model} layers={args.layers} "
+              f"bars={args.bars}，上轮 steps={int((ck.get('meta') or {}).get('steps') or 0)}）")
+
     net = build_model(d_model=args.d_model, layers=args.layers, heads=args.heads,
                       bars=args.bars).to(dev)
+    if resumed is not None:
+        net.load_state_dict(resumed["state"])
     nparam = sum(p.numel() for p in net.parameters())
     print(f"参数量 {nparam/1e6:.1f} M，设备 {dev}")
 
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.steps,
-                                                pct_start=0.1)
+                                                pct_start=0.05 if resumed is not None else 0.1)
 
     def batch(pool):
         rows = random.sample(pool, min(args.batch, len(pool)))
@@ -395,6 +410,7 @@ def main(argv=None) -> int:
     t.add_argument("--chord-weight", type=float, default=0.5)
     t.add_argument("--device", default="auto")
     t.add_argument("--log-every", type=int, default=50)
+    t.add_argument("--resume", default="", help="从已有 checkpoint 续训（结构取 ckpt 里的）")
     t.set_defaults(func=cmd_train)
 
     e = sub.add_parser("eval", help="看 checkpoint 与数据")
