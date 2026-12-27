@@ -588,7 +588,7 @@ StemLab/
 │  ├─ cache\            智能配乐的循环单元缓存（loop_*.npy）
 │  ├─ settings.json     AI 服务地址等设置
 │  └─ project.json      当前工程
-├─ docs\                ACE-Step接入.md + 界面截图
+├─ docs\                ACE-Step接入.md / 自训MIDI模型方案.md + 界面截图
 └─ tools\               selftest / apitest / probe / probe_origin / probe_ffmpeg / fetch_ffmpeg / fetch_samples / fetch_instruments / mock_ace
 ```
 
@@ -693,7 +693,9 @@ python -m pip install numpy lameenc
 ## 把 ACE-Step 1.5 接进来（生成式伴奏，可选）
 
 StemLab 已经内置了对接面板，**不需要改任何代码**：顶栏「AI 生成」→ 填服务地址 → 测试连接 → 生成。
-完整安装步骤、模型体积、显存档位、协议字段见 **[`docs\ACE-Step接入.md`](docs/ACE-Step接入.md)**。
+完整安装步骤、模型体积、显存档位、协议字段见 **[`docs\ACE-Step接入.md`](docs/ACE-Step接入.md)**；许可结论：1.5 系代码与权重均为 MIT，生成结果可商用。
+
+想给已有歌自动补**器乐声部**（而不是生成整段音频），走自训小模型那条路：**[`docs\自训MIDI模型方案.md`](docs/自训MIDI模型方案.md)**（数据只用 PDMX CC0，Lakh / POP909 因版权与许可不能用于商用训练）。
 
 要点：
 
@@ -753,6 +755,7 @@ StemLab 没有账号、没有广告、音频不出本机，也没有任何付费
 - 收款方是个人微信账户（暢蔚），仅用于自愿赞助，不开发票、无法自动对账。
 - **赞助 ≠ 商用授权**：赞助不构成 PolyForm Noncommercial 之外的使用许可，不解锁功能、不承诺排期。商业用途请走 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。
 - 赞助完全不影响软件行为：程序里没有任何校验、没有联网回传，所有功能对所有人一致。
+
 
 
 

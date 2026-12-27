@@ -28,7 +28,7 @@
 | **Karoryfer Cithara Barbarica** | 中世纪十弦里拉琴（金属弦） | **CC0-1.0** | `python tools\fetch_instruments.py cithara` |
 | **ganjo** | 六弦班卓琴（itsclipping） | **CC0-1.0** | `python tools\fetch_instruments.py ganjo` |
 | **Karoryfer Squidpipes** | 风笛（含持续低音 drone） | **CC0-1.0** | `python tools\fetch_instruments.py squidpipes` |
-| **ACE-Step 1.5**（可选，未内置） | 生成式伴奏 | Apache-2.0 | 自行按 `docs/ACE-Step接入.md` 接入 |
+| **ACE-Step 1.5**（可选，未内置） | 生成式伴奏 / 补声部 | **MIT**（代码与权重均为 MIT，Copyright (c) 2026 ACEStep；旧版 ACE-Step v1 为 Apache-2.0） | 自行按 `docs/ACE-Step接入.md` 接入，模型卡明确允许商用生成 |
 
 ## GPL 说明（重要）
 
@@ -43,3 +43,4 @@ ffmpeg 以独立可执行文件、通过命令行/管道调用的方式使用，
 
 `fetch_instruments.py` 只下载上述开源/CC0 采样，全部装完约 **2.3 GB**（按需单个装，比如只加萨克斯 + 二胡约 220 MB），位于 `samples\`（已 `.gitignore`，不进仓库）。
 仓库内不含任何商业音源、商业歌曲或用户上传音频。
+
