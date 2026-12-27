@@ -257,7 +257,9 @@ async function runMelody() {
       .filter(Boolean).join(' + ');
     info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音${keyTxt}，` +
       `${m.musical ? '按拍网格 + 调内音 + 连奏重奏' : '按原始音高轨迹重奏'}，` +
-      `<b>${layTxt}</b>${lay2 ? '，编曲层 ' + lay2 : ''}，覆盖 ${m.noteFirst}–${m.noteLast}s${compTxt}，用时 ${r.elapsed}s`;
+      `<b>${layTxt}</b>${lay2 ? '，编曲层 ' + lay2 : ''}，覆盖 ${m.noteFirst}–${m.noteLast}s${compTxt}` +
+      (m.plan ? `，段落起伏：副歌 ${m.plan.chorusBars} 小节 + ${m.plan.fills} 处过门` : '') +
+      `，用时 ${r.elapsed}s`;
     if ($('#melKeyInfo')) {
       $('#melKeyInfo').textContent = m.key ? `${m.key} ${m.scale || ''} · ${m.notes} 音` : '—';
     }
@@ -2687,4 +2689,5 @@ async function boot() {
 }
 
 boot();
+
 

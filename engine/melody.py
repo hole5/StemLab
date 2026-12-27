@@ -314,6 +314,72 @@ COMP_PATTERNS = {
 }
 
 
+def energy_plan(an: dict) -> dict:
+    """把原曲的段落与响度变成一张**编曲能量表**（逐小节 0~1），给各层做"进/退"用。
+
+    这是让配乐有"高低起伏、高潮感"的关键：编曲不能全曲一个密度通到底，
+    得跟着原曲的能量走——主歌收着、副歌铺满、段落收尾加一道过门（fill），
+    前奏/尾奏低能量区不进场（留呼吸）。
+
+    返回：
+      e       逐小节能量 0~1（段内按 rmsDb 归一 + 段等级补偿）
+      level   逐小节 "A"(主歌级) / "B"(副歌级)
+      seg     逐小节所属段落序号
+      start   是否段落第一小节
+      end     是否段落最后一小节
+      intro   是否属于开头低能量段（前奏）
+      outro   是否属于结尾低能量段（尾奏）
+    """
+    g = _bars_grid(an)
+    n = int(g["n"])
+    secs = [s for s in (an.get("sections") or []) if isinstance(s, dict)]
+    if not secs:
+        return {"e": [0.55] * n, "level": ["A"] * n, "seg": [0] * n,
+                "start": [i == 0 for i in range(n)],
+                "end": [i == n - 1 for i in range(n)],
+                "intro": [False] * n, "outro": [False] * n, "starts": g["starts"]}
+    dbs = [float(s.get("rmsDb") or 0.0) for s in secs]
+    lo, hi = min(dbs), max(dbs)
+    span = max(1.0, hi - lo)
+    e = [0.55] * n
+    level = ["A"] * n
+    seg = [0] * n
+    start = [False] * n
+    end = [False] * n
+    for si, s in enumerate(secs):
+        b0 = max(0, int(s.get("startBar") or 0))
+        b1 = min(n - 1, int(s.get("endBar") or (b0 + 1)) - 1)
+        lv = str(s.get("level") or "A").upper()[:1] or "A"
+        # 段落等级本身也参与能量（副歌即使 rms 没高出多少也要更满）
+        lvl_boost = 0.22 if lv == "B" else 0.0
+        base = (float(s.get("rmsDb") or lo) - lo) / span
+        for b in range(b0, b1 + 1):
+            # 段内做一点前松后紧，句子更有推进感
+            pos = (b - b0) / max(1, (b1 - b0))
+            e[b] = max(0.0, min(1.0, 0.35 * base + 0.45 + lvl_boost + 0.12 * pos))
+            level[b] = lv
+            seg[b] = si
+            start[b] = (b == b0)
+            end[b] = (b == b1)
+    intro = [False] * n
+    outro = [False] * n
+    # 前奏/尾奏：只有"短段 + 明显更轻"才算。长段（比如 52 小节的开头主歌）不能整段哑掉。
+    avg = float(np.mean(e)) if e else 0.55
+    short = max(4, int(round(0.12 * n)))
+    b0 = max(0, int(secs[0].get("startBar") or 0))
+    b1 = min(n - 1, int(secs[0].get("endBar") or 1) - 1)
+    if 2 <= (b1 - b0 + 1) <= short and all(e[b] < avg - 0.06 for b in range(b0, b1 + 1)):
+        for b in range(b0, b1 + 1):
+            intro[b] = True
+    b0 = max(0, int(secs[-1].get("startBar") or 0))
+    b1 = min(n - 1, int(secs[-1].get("endBar") or n) - 1)
+    if 2 <= (b1 - b0 + 1) <= short and all(e[b] < avg - 0.06 for b in range(b0, b1 + 1)):
+        for b in range(b0, b1 + 1):
+            outro[b] = True
+    return {"e": e, "level": level, "seg": seg, "start": start,
+            "end": end, "intro": intro, "outro": outro, "starts": g["starts"]}
+
+
 def _bars_grid(an: dict) -> dict:
     """返回 {"starts": [每小节真实起点秒...], "barSec": 中位小节长度, "n": 小节数}。
 
@@ -383,7 +449,7 @@ def _section_of(an: dict, nbars: int) -> list[str]:
 
 def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "groove",
                base: int = 48, level_lift: int = 0, humanize: float = 0.012,
-               seed: int = 7) -> list[dict]:
+               seed: int = 7, plan: dict | None = None) -> list[dict]:
     """按原曲**逐小节和弦 + 真实节奏指纹**生成伴奏音符表。
 
     pattern="groove"（默认）时不再是"每小节固定八分琶音"，而是：
@@ -424,10 +490,13 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "gro
         r, th, fi = tones[0], tones[1], tones[2]
         octv = r + 12
         if pat == "groove" and w:
-            # 1) 取权重靠前的格子；主歌更稀、副歌更密
+            if plan and (plan["intro"][b] or plan["outro"][b]):
+                continue                                        # 前奏/尾奏低能量区留呼吸，伴奏不进场
+            en = plan["e"][b] if plan else (0.55 if lv == "A" else 0.85)
+            # 1) 落点数量跟能量走：收的地方 3 个、满的地方 6~7 个（同一个鼓点按原曲响）
+            want = int(max(2, min(7, round(2 + 5.0 * en)))) if lv == "B" else int(max(2, min(5, round(1 + 4.0 * en))))
             idx = sorted(range(16), key=lambda i: -w[i])
-            top = idx[:4] if lv == "A" else idx[:7]
-            slots = sorted(set(top + [0]))                      # 小节头一定要有
+            slots = sorted(set(idx[:want] + [0]))               # 小节头一定要有
             # 2) 去重相邻过密的落点（避免机关枪）
             keep = []
             for s in slots:
@@ -436,11 +505,18 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "gro
                 keep.append(s)
             # 3) 上下行琶音，每小节反向一次，听感不机械
             seq = [r, th, fi, octv, fi, th] if b % 2 == 0 else [octv, fi, th, r, th, fi]
+            gain = 0.60 + 0.50 * en                             # 力度随能量（收/放，跨度约 6 dB）
             for j, s in enumerate(keep):
                 nxt = keep[j + 1] if j + 1 < len(keep) else 16
                 accent = 1.15 if s in (0, 8) else (1.0 if w[s] > 0.7 else 0.86)
-                vel = int((74 if lv == "A" else 86) * accent + 12 * w[s])
+                vel = int((82 if lv == "A" else 92) * accent * gain + 12 * w[s])
                 put(t0 + s * step, t0 + nxt * step - 0.02, seq[j % len(seq)], vel)
+            # 4) 段落收尾过门（fill）：最后一小节最后半拍走一个上行四连音，接下一段
+            if plan and plan["end"][b] and b < n - 1 and en > 0.35:
+                run = [th, fi, octv, octv + 2]
+                for k, m in enumerate(run):
+                    st = t0 + (12 + k) * step
+                    put(st, t0 + (13 + k) * step - 0.01, m, int(96 + 6 * k))
         elif pat == "arp8":
             seq = [r, th, fi, octv, fi, th, r, th]
             for k, m in enumerate(seq):
@@ -463,7 +539,8 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "gro
 
 
 def bass_notes(an: dict, key: str | None, scale: str | None, base: int = 33,
-               style: str = "hold", humanize: float = 0.01, seed: int = 11) -> list[dict]:
+               style: str = "hold", humanize: float = 0.01, seed: int = 11,
+               plan: dict | None = None) -> list[dict]:
     """低音线：每小节一个持续根音（不是断开的单音），乐句末加一个五度推进。"""
     chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
     if not chords:
@@ -478,19 +555,32 @@ def bass_notes(an: dict, key: str | None, scale: str | None, base: int = 33,
         bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
         tones = chord_tones(chords[b], key, scale, base=base)
         root = tones[0]
-        out.append({"t0": round(t0, 3), "t1": round(t0 + bar_len * 0.92, 3),
-                    "midi": float(root), "vel": 88})
-        if style == "root5" and b % 4 == 3:                 # 乐句末：最后一个四分给五度
-            fifth = tones[2] if tones[2] - root <= 8 else tones[2] - 12
-            out.append({"t0": round(t0 + bar_len * 0.75, 3),
-                        "t1": round(t0 + bar_len * 0.95, 3),
-                        "midi": float(fifth), "vel": 82})
+        en = plan["e"][b] if plan else 0.6
+        if plan and (plan["intro"][b] or plan["outro"][b]):
+            continue                                        # 前奏/尾奏：低音不进场，留白
+        hot = bool(plan and plan["level"][b] == "B") or en > 0.8
+        if hot:
+            # 副歌/高能量段：八分弹跳（根-八度-根-五度），贝斯真正在"推"着走
+            pat = [root, root + 12, root, root + 7]
+            for k, m in enumerate(pat):
+                d = bar_len / 4.0
+                out.append({"t0": round(t0 + k * d, 3),
+                            "t1": round(t0 + (k + 1) * d - 0.03, 3),
+                            "midi": float(m), "vel": int(84 + (10 if k % 2 == 0 else 0) + 14 * en)})
+        else:
+            out.append({"t0": round(t0, 3), "t1": round(t0 + bar_len * 0.92, 3),
+                        "midi": float(root), "vel": int(76 + 14 * en)})
+            if style == "root5" and b % 4 == 3:             # 乐句末：最后一个四分给五度
+                fifth = tones[2] if tones[2] - root <= 8 else tones[2] - 12
+                out.append({"t0": round(t0 + bar_len * 0.75, 3),
+                            "t1": round(t0 + bar_len * 0.95, 3),
+                            "midi": float(fifth), "vel": 82})
     return out
 
 
 def sustain_notes(an: dict, key: str | None, scale: str | None, base: int = 55,
                   per_bars: int = 1, overlap: float = 0.04, humanize: float = 0.008,
-                  seed: int = 13) -> list[dict]:
+                  seed: int = 13, plan: dict | None = None) -> list[dict]:
     """和弦垫：每个和弦**持续一整小节**（可两小节一换），相邻重叠几十毫秒，连着不断。"""
     chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
     if not chords:
@@ -506,10 +596,17 @@ def sustain_notes(an: dict, key: str | None, scale: str | None, base: int = 55,
         t0 = float(starts[b])
         t1 = float(starts[end_b]) if end_b < len(starts) else t0 + bar_sec * (end_b - b)
         tones = chord_tones(chords[b], key, scale, base=base)
-        for m in tones:
+        en = plan["e"][b] if plan else 0.6
+        thin = bool(plan and (plan["intro"][b] or plan["outro"][b]))
+        hot = bool(plan and plan["level"][b] == "B") and not thin
+        notes_b = tones[:2] if thin else tones                      # 前奏/尾奏只留根音+三音，留出空气
+        if hot:
+            notes_b = notes_b + [m + 12 for m in tones[:2]]         # 副歌叠一个高八度，铺满不闷
+        for m in notes_b:
             jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+            vel = 52 if thin else int(54 + 30 * en)
             out.append({"t0": round(t0 + jt, 3), "t1": round(t1 + overlap, 3),
-                        "midi": float(m), "vel": 70})
+                        "midi": float(m), "vel": int(max(48, min(96, vel)))})
         b = end_b
     return out
 
@@ -531,7 +628,7 @@ def _diatonic_step(midi: int, pcs: list[int], steps: int) -> int:
 
 def counter_notes(lead: list[dict], an: dict, key: str | None, scale: str | None,
                   base: int = 57, max_slots: int = 3, humanize: float = 0.012,
-                  seed: int = 23) -> list[dict]:
+                  seed: int = 23, plan: dict | None = None) -> list[dict]:
     """对位副旋律：另一件乐器**在主旋律没起音的地方接话**。
 
     人工编曲不会让俩乐器从头到尾齐奏，第二件乐器要挑空位说话：
@@ -561,10 +658,16 @@ def counter_notes(lead: list[dict], an: dict, key: str | None, scale: str | None
         bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
         step = bar_len / 16.0
         lv = levels[b] if b < len(levels) else "A"
+        if plan and plan["outro"][b]:
+            continue                                            # 尾奏：对位退出，只留主旋律收尾
+        en = plan["e"][b] if plan else (0.55 if lv == "A" else 0.85)
+        want = int(min(max_slots, max(2, round(1.4 + 2.0 * en))))
+        reg = 12 if (en > 0.88 and b < n - 1) else 0            # 高能量段把对位移到高八度，顶上去
+        base_b = base + reg
         tones = chord_tones(chords[b], key, scale, base=base)
         pool = sorted({int(t + 12 * o) for t in tones for o in (-1, 0, 1)
-                       if base - 7 <= int(t + 12 * o) <= base + 12})
-        lo, hi = base - 7, base + 12
+                       if base_b - 7 <= int(t + 12 * o) <= base_b + 12})
+        lo, hi = base_b - 7, base_b + 12
         # 候选拍位：鼓点权重高的格子，且主旋律在这一拍没有起音
         cand = []
         for s in range(16):
@@ -575,7 +678,6 @@ def counter_notes(lead: list[dict], an: dict, key: str | None, scale: str | None
                 continue
             cand.append((-(w[s] if w else 0.5), s))
         cand.sort()
-        want = int(min(max_slots, 2 if lv == "A" else 3))
         slots: list[int] = []
         for _wt, s in cand:
             if len(slots) >= want:
@@ -617,14 +719,14 @@ def counter_notes(lead: list[dict], an: dict, key: str | None, scale: str | None
             out.append({"t0": round(max(0.0, t), 3),
                         "t1": round(max(t + 0.12, t0 + t1s * step - 0.02 + jt), 3),
                         "midi": float(cur),
-                        "vel": int(62 if lv == "A" else 70) - (4 if last else 0)})
+                        "vel": int(56 + 18 * en) - (4 if last else 0)})
             prev = cur
     return out
 
 def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
            humanize: float = 0.25, pan: float = 0.0, tail_sec: float = 1.2,
            seed: int = 20261227, sr: int = SR, shift: int | None = None,
-           anchor: float | None = None) -> np.ndarray | None:
+           anchor: float | None = None, env: dict | None = None) -> np.ndarray | None:
     """把音符表用一件乐器渲染成立体声轨（长度覆盖到最后一个音 + tail）。
 
     shift 不为 None 时用外部给定的八度位移（多声部合成时必须共用同一个，
@@ -665,10 +767,30 @@ def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
             m = min(sig.shape[0], total - i)
             buf[i:i + m, 0] += sig[:m, 0] * l * level
             buf[i:i + m, 1] += sig[:m, 1] * r * level
+    if env and env.get("starts"):
+        # 段落增益曲线：主歌收、副歌放（逐小节线性插值 + 40 ms 平滑，避免"台阶"）
+        st = np.asarray(env["starts"], dtype=np.float64)
+        gv = np.asarray(env["gains"], dtype=np.float64)
+        tt = np.arange(buf.shape[0], dtype=np.float64) / float(sr)
+        if st.size >= 2:
+            gains = np.interp(tt, st, gv, left=gv[0], right=gv[-1])
+        else:
+            gains = np.full_like(tt, float(gv[0]) if gv.size else 1.0)
+        w = max(1, int(0.04 * sr))
+        kern = np.ones(w, dtype=np.float64) / w
+        gains = np.convolve(gains, kern, mode="same")
+        buf = (buf * gains[:, None]).astype(np.float32)
     pk = float(np.max(np.abs(buf)))
     if pk > 0.7:
         buf *= 0.7 / pk
     return buf if pk > 1e-6 else None
+
+
+
+
+
+
+
 
 
 

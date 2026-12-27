@@ -753,6 +753,21 @@ def main():
               code == 200 and any(nm.startswith("对位") for nm in names7)
               and int(m7.get("counterNotes") or 0) > 0,
               {"names": names7, "counterNotes": m7.get("counterNotes")})
+        # 段落能量编排：起伏（副歌更满、段尾过门、前奏尾奏留白）
+        code, rl8 = jreq("/api/melody", "POST", {
+            "trackId": lid2b, "insts": ["flute"], "source": "mix", "layout": "solo",
+            "comp": "groove", "bass": True, "pad": True, "counter": True,
+            "counterInst": "cello"})
+        m8 = rl8.get("meta") or {}
+        pl8 = m8.get("plan") or {}
+        check("编曲带段落能量表（bars/chorusBars/fills）",
+              code == 200 and int(pl8.get("bars") or 0) > 0 and "chorusBars" in pl8
+              and "fills" in pl8 and "introBars" in pl8 and "outroBars" in pl8,
+              pl8)
+        check("段落能量表不把长段误判成前奏（intro+outro 不超过 1/3 曲长）",
+              (int(pl8.get("introBars") or 0) + int(pl8.get("outroBars") or 0))
+              <= max(2, int(pl8.get("bars") or 1) // 3),
+              {"intro": pl8.get("introBars"), "outro": pl8.get("outroBars"), "bars": pl8.get("bars")})
         check("对位副旋律关闭时不出对位轨",
               all(t.get("name") or "" for t in (rl6.get("tracks") or []))
               and not any((t.get("name") or "").startswith("对位")
@@ -764,7 +779,7 @@ def main():
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
-        for x in made + made4 + mtracks + [rl.get("track") or {}] + (rl2.get("tracks") or []) + (rl3.get("tracks") or []) + (rl4.get("tracks") or []) + (rl5.get("tracks") or []) + (rl6.get("tracks") or []) + (rl7.get("tracks") or []) + [rl2b.get("track") or {}]:
+        for x in made + made4 + mtracks + [rl.get("track") or {}] + (rl2.get("tracks") or []) + (rl3.get("tracks") or []) + (rl4.get("tracks") or []) + (rl5.get("tracks") or []) + (rl6.get("tracks") or []) + (rl7.get("tracks") or []) + (rl8.get("tracks") or []) + [rl2b.get("track") or {}]:
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 
@@ -1303,6 +1318,7 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
 
 
 

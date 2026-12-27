@@ -932,15 +932,26 @@ class Api(BaseHTTPRequestHandler):
         pad_inst = str(payload.get("padInst") or "organ")
         comp_count = 0
         cnt_count = 0
+        plan = melody_mod.energy_plan(an)          # 段落能量表：各层据此进退，才有起伏
         mel_med = int(np.median([n["midi"] for n in notes])) if notes else 60
 
-        def _add_layer(layer_notes, iid, kind, tag, db, color, pan=0.0, seed=90):
+        def _env(g_lo, g_hi):
+            """段落增益曲线：主歌收 (g_lo)、副歌放 (g_hi)，让编曲跟着原曲起伏。"""
+            st = plan.get("starts") or []
+            en = plan["e"]
+            n = min(len(st), len(en))
+            if n < 2:
+                return None
+            return {"starts": st[:n],
+                    "gains": [g_lo + (g_hi - g_lo) * float(en[i]) for i in range(n)]}
+
+        def _add_layer(layer_notes, iid, kind, tag, db, color, pan=0.0, seed=90, env=None):
             if not layer_notes or len(made) >= 9:
                 return 0
             ci2 = iid if instruments.get(iid) is not None else insts[0]
             y2 = melody_mod.render(layer_notes, ci2, octave=0,
                                    level=base * (10.0 ** (db / 20.0)), pan=pan,
-                                   seed=20261227 + seed)
+                                   seed=20261227 + seed, env=env)
             if y2 is None:
                 return 0
             fname = f"{project.new_id('ml')}.wav"
@@ -955,27 +966,33 @@ class Api(BaseHTTPRequestHandler):
 
         if bass_on:
             bnotes = melody_mod.bass_notes(an, key_name, scale_name,
-                                           base=max(28, min(43, mel_med - 24)), style="root5")
-            _add_layer(bnotes, bass_inst, "bass", "低音线", -3.0, "#818CF8", 0.0, 91)
+                                           base=max(28, min(43, mel_med - 24)), style="root5",
+                                           plan=plan)
+            _add_layer(bnotes, bass_inst, "bass", "低音线", -3.0, "#818CF8", 0.0, 91,
+                       env=_env(0.72, 1.12))
         if pad_on:
             pnotes = melody_mod.sustain_notes(an, key_name, scale_name,
-                                              base=max(48, min(62, mel_med - 12)))
-            _add_layer(pnotes, pad_inst, "pad", "和弦垫", -9.0, "#A78BFA", -0.18, 92)
+                                              base=max(48, min(62, mel_med - 12)), plan=plan)
+            _add_layer(pnotes, pad_inst, "pad", "和弦垫", -9.0, "#A78BFA", -0.18, 92,
+                       env=_env(0.84, 1.06))
         if comp != "none":
             base_pc = max(40, min(64, mel_med - 12))
-            cnotes = melody_mod.comp_notes(an, key_name, scale_name, comp, base=base_pc)
+            cnotes = melody_mod.comp_notes(an, key_name, scale_name, comp, base=base_pc,
+                                           plan=plan)
             comp_count = _add_layer(cnotes, comp_inst, "comp",
                                     f"伴奏·{melody_mod.COMP_PATTERNS.get(comp, comp).split('（')[0]}",
-                                    -6.0, "#38BDF8", 0.22, 93)
+                                    -6.0, "#38BDF8", 0.22, 93,
+                                    env=_env(0.70, 1.16))
         # 对位副旋律：另一件乐器只在主旋律空隙里接话（人工编曲的"呼应"手法）
         cnt_on = payload.get("counter")
         cnt_on = False if cnt_on is None else bool(cnt_on)
         cnt_inst = str(payload.get("counterInst") or "cello")
         if cnt_on and notes:
             cnotes2 = melody_mod.counter_notes(notes, an, key_name, scale_name,
-                                               base=int(max(53, min(64, mel_med - 5))))
+                                               base=int(max(53, min(64, mel_med - 5))), plan=plan)
             cnt_count = _add_layer(cnotes2, cnt_inst, "counter", "对位",
-                                   -5.0, "#F472B6", -0.3, 94)
+                                   -5.0, "#F472B6", -0.3, 94,
+                                   env=_env(0.66, 1.10))
         if not made:
             self._err("渲染失败（乐器采样可能缺失）", 400)
             return        project.save(state)
@@ -993,6 +1010,11 @@ class Api(BaseHTTPRequestHandler):
                              "padInst": pad_inst if pad_on else None,
                              "counter": bool(cnt_on), "counterInst": cnt_inst if cnt_on else None,
                              "counterNotes": cnt_count,
+                             "plan": {"bars": len(plan["e"]),
+                                      "chorusBars": sum(1 for x in plan["level"] if x == "B"),
+                                      "fills": sum(1 for x in plan["end"] if x) - 1,
+                                      "introBars": sum(1 for x in plan["intro"] if x),
+                                      "outroBars": sum(1 for x in plan["outro"] if x)},
                              "noteFirst": notes[0]["t0"] if notes else 0,
                              "noteLast": notes[-1]["t1"] if notes else 0},
                     "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})
@@ -1702,4 +1724,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
 
