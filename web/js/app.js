@@ -231,8 +231,14 @@ async function runMelody() {
       source: $('#melSource').value,
       musical: String($('#melMusical') && $('#melMusical').value) !== '0',
       layout: ($('#melLayout') && $('#melLayout').value) || 'third5',
-      comp: ($('#melComp') && $('#melComp').value) || 'none',
+      comp: ($('#melComp') && $('#melComp').value) || 'groove',
       compInst: ($('#melCompInst') && $('#melCompInst').value) || 'piano',
+      bass: String($('#melBass') && $('#melBass').value) !== '0',
+      bassInst: ($('#melBassInst') && $('#melBassInst').value) || 'bass',
+      pad: String($('#melPad') && $('#melPad').value) !== '0',
+      padInst: ($('#melPadInst') && $('#melPadInst').value) || 'organ',
+      counter: String($('#melCounter') && $('#melCounter').value) !== '0',
+      counterInst: ($('#melCounterInst') && $('#melCounterInst').value) || 'cello',
     });
     S = r.state;
     for (const t of (r.tracks || [])) {
@@ -247,9 +253,11 @@ async function runMelody() {
     const layTxt = (m.layout && m.layout !== 'solo')
       ? `织体 ${(m.voices || []).join(' + ')}` : '齐奏（单音）';
     const compTxt = m.comp && m.comp !== 'none' ? `，伴奏 ${m.comp}（${m.compNotes} 音）` : '';
+    const lay2 = [m.bass ? '低音线' : '', m.pad ? '和弦垫' : '', m.comp && m.comp !== 'none' ? '节奏型' : '', m.counter ? `对位（${m.counterNotes} 音）` : '']
+      .filter(Boolean).join(' + ');
     info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音${keyTxt}，` +
       `${m.musical ? '按拍网格 + 调内音 + 连奏重奏' : '按原始音高轨迹重奏'}，` +
-      `<b>${layTxt}</b>，覆盖 ${m.noteFirst}–${m.noteLast}s${compTxt}，用时 ${r.elapsed}s`;
+      `<b>${layTxt}</b>${lay2 ? '，编曲层 ' + lay2 : ''}，覆盖 ${m.noteFirst}–${m.noteLast}s${compTxt}，用时 ${r.elapsed}s`;
     if ($('#melKeyInfo')) {
       $('#melKeyInfo').textContent = m.key ? `${m.key} ${m.scale || ''} · ${m.notes} 音` : '—';
     }
@@ -2679,3 +2687,4 @@ async function boot() {
 }
 
 boot();
+

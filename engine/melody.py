@@ -304,6 +304,7 @@ LAYOUT_VOICES = {
 
 ROMAN_DEG = {"i": 0, "ii": 1, "iii": 2, "iv": 3, "v": 4, "vi": 5, "vii": 6, "vii°": 6}
 COMP_PATTERNS = {
+    "groove": "跟原曲节奏指纹（鼓点在哪就在哪落）",
     "none": "不加伴奏",
     "arp8": "八分琶音（根-三-五-八上下行）",
     "broken": "四分分解（根 三 五 八 各一拍）",
@@ -357,9 +358,40 @@ def chord_tones(roman: str, key: str | None, scale: str | None,
             float(diatonic_shift(root, key, scale, 4))]
 
 
-def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "arp8",
-               base: int = 48, level_lift: int = 0) -> list[dict]:
-    """按原曲**逐小节和弦**生成节奏型伴奏音符表（不加任何随机，纯规则）。"""
+def _groove_weights(an: dict) -> list[float] | None:
+    """原曲每小节 16 格的节奏权重（0–1）。trust=False 或长度不对就当没有。"""
+    g = an.get("groove") or {}
+    arr = g.get("all") or []
+    if len(arr) < 16 or not g.get("trust"):
+        return None
+    return [max(0.0, float(x)) for x in arr[:16]]
+
+
+def _section_of(an: dict, nbars: int) -> list[str]:
+    """每小节属于哪个段落（"A" 主歌 / "B" 副歌）。"""
+    secs = an.get("sections") or []
+    out = ["A"] * max(1, nbars)
+    for s in secs:
+        try:
+            a, b, lv = int(s.get("startBar") or 0), int(s.get("endBar") or 0), str(s.get("level") or "A")
+        except Exception:
+            continue
+        for i in range(max(0, a), min(len(out), b)):
+            out[i] = lv
+    return out
+
+
+def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "groove",
+               base: int = 48, level_lift: int = 0, humanize: float = 0.012,
+               seed: int = 7) -> list[dict]:
+    """按原曲**逐小节和弦 + 真实节奏指纹**生成伴奏音符表。
+
+    pattern="groove"（默认）时不再是"每小节固定八分琶音"，而是：
+    - 取原曲该小节 16 格权重最高的一批格子当作落点（鼓在哪响就在哪响）；
+    - 主歌自动稀疏（最多 4 个落点、电平压低），副歌加密（最多 7 个）；
+    - 时值连接到下一个落点（留 20 ms 气口），不再是一颗颗断开的单音；
+    - 力度跟着格子权重与拍位重音走，最后加 ±12 ms 微时序抖动（人弹的手感）。
+    """
     pat = str(pattern or "none")
     if pat == "none":
         return []
@@ -368,46 +400,226 @@ def comp_notes(an: dict, key: str | None, scale: str | None, pattern: str = "arp
         return []
     g = _bars_grid(an)
     starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
-    n = min(len(chords), nbars) if nbars else len(chords)
-    n = min(n, len(starts))
-    step = bar_sec / 16.0
+    n = min(len(chords), nbars, len(starts))
+    if n <= 0:
+        return []
+    levels = _section_of(an, n)
+    w = _groove_weights(an)
+    rng = np.random.default_rng(int(seed) + 17)
     out: list[dict] = []
+
+    def put(t0, t1, midi, vel):
+        jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+        out.append({"t0": round(max(0.0, t0 + jt), 3),
+                    "t1": round(max(t0 + 0.09, t1 + jt), 3),
+                    "midi": float(midi),
+                    "vel": int(max(52, min(120, vel + level_lift)))})
+
     for b in range(n):
+        t0 = float(starts[b])
+        bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
+        step = bar_len / 16.0
+        lv = levels[b] if b < len(levels) else "A"
         tones = chord_tones(chords[b], key, scale, base=base)
         r, th, fi = tones[0], tones[1], tones[2]
-        t0 = float(starts[b])
-        slots = 16
-        if b + 1 < len(starts):                      # 用真实小节长度，不按 BPM 硬乘
-            bar_len = max(bar_sec * 0.5, float(starts[b + 1]) - t0)
-            step = bar_len / slots
-        else:
-            bar_len = bar_sec
-            step = bar_len / slots
-        def put(slot: int, midi: float, dur_slot: float, vel: int):
-            out.append({"t0": round(t0 + slot * step, 3),
-                        "t1": round(t0 + slot * step + max(0.08, dur_slot * step), 3),
-                        "midi": float(midi),
-                        "vel": max(56, min(118, vel + level_lift))})
-        if pat == "arp8":
-            seq = [r, th, fi, r + 12, fi, th, r, th]           # 上下行八分
+        octv = r + 12
+        if pat == "groove" and w:
+            # 1) 取权重靠前的格子；主歌更稀、副歌更密
+            idx = sorted(range(16), key=lambda i: -w[i])
+            top = idx[:4] if lv == "A" else idx[:7]
+            slots = sorted(set(top + [0]))                      # 小节头一定要有
+            # 2) 去重相邻过密的落点（避免机关枪）
+            keep = []
+            for s in slots:
+                if keep and s - keep[-1] < 2:
+                    continue
+                keep.append(s)
+            # 3) 上下行琶音，每小节反向一次，听感不机械
+            seq = [r, th, fi, octv, fi, th] if b % 2 == 0 else [octv, fi, th, r, th, fi]
+            for j, s in enumerate(keep):
+                nxt = keep[j + 1] if j + 1 < len(keep) else 16
+                accent = 1.15 if s in (0, 8) else (1.0 if w[s] > 0.7 else 0.86)
+                vel = int((74 if lv == "A" else 86) * accent + 12 * w[s])
+                put(t0 + s * step, t0 + nxt * step - 0.02, seq[j % len(seq)], vel)
+        elif pat == "arp8":
+            seq = [r, th, fi, octv, fi, th, r, th]
             for k, m in enumerate(seq):
-                put(k * 2, m, 1.55, 92 if k in (0, 4) else 80)
+                put(t0 + k * 2 * step, t0 + (k + 1) * 2 * step - 0.02, m, 92 if k in (0, 4) else 80)
         elif pat == "broken":
-            for k, m in enumerate([r, th, fi, r + 12]):
-                put(k * 4, m, 3.4, 92 if k == 0 else 82)
+            for k, m in enumerate([r, th, fi, octv]):
+                put(t0 + k * 4 * step, t0 + (k + 1) * 4 * step - 0.02, m, 92 if k == 0 else 82)
         elif pat == "stab":
             for slot in (0, 6, 8, 14):
                 for m in (r, th, fi):
-                    put(slot, m, 1.2, 100 if slot in (0, 8) else 86)
+                    put(t0 + slot * step, t0 + slot * step + 3 * step, m, 100 if slot in (0, 8) else 86)
         elif pat == "offbeat":
             for slot in (2, 6, 10, 14):
                 for m in (r, th, fi):
-                    put(slot, m, 1.1, 90)
+                    put(t0 + slot * step, t0 + slot * step + 3 * step, m, 90)
         elif pat == "pad":
-            for m in (r, th, fi, r + 12):
-                put(0, m, 15.4, 74)
+            for m in (r, th, fi, octv):
+                put(t0, t0 + bar_len - 0.02, m, 74)
     return out
 
+
+def bass_notes(an: dict, key: str | None, scale: str | None, base: int = 33,
+               style: str = "hold", humanize: float = 0.01, seed: int = 11) -> list[dict]:
+    """低音线：每小节一个持续根音（不是断开的单音），乐句末加一个五度推进。"""
+    chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
+    if not chords:
+        return []
+    g = _bars_grid(an)
+    starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
+    n = min(len(chords), nbars, len(starts))
+    rng = np.random.default_rng(int(seed))
+    out: list[dict] = []
+    for b in range(n):
+        t0 = float(starts[b])
+        bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
+        tones = chord_tones(chords[b], key, scale, base=base)
+        root = tones[0]
+        out.append({"t0": round(t0, 3), "t1": round(t0 + bar_len * 0.92, 3),
+                    "midi": float(root), "vel": 88})
+        if style == "root5" and b % 4 == 3:                 # 乐句末：最后一个四分给五度
+            fifth = tones[2] if tones[2] - root <= 8 else tones[2] - 12
+            out.append({"t0": round(t0 + bar_len * 0.75, 3),
+                        "t1": round(t0 + bar_len * 0.95, 3),
+                        "midi": float(fifth), "vel": 82})
+    return out
+
+
+def sustain_notes(an: dict, key: str | None, scale: str | None, base: int = 55,
+                  per_bars: int = 1, overlap: float = 0.04, humanize: float = 0.008,
+                  seed: int = 13) -> list[dict]:
+    """和弦垫：每个和弦**持续一整小节**（可两小节一换），相邻重叠几十毫秒，连着不断。"""
+    chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
+    if not chords:
+        return []
+    g = _bars_grid(an)
+    starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
+    n = min(len(chords), nbars, len(starts))
+    rng = np.random.default_rng(int(seed))
+    out: list[dict] = []
+    b = 0
+    while b < n:
+        end_b = min(n, b + max(1, int(per_bars)))
+        t0 = float(starts[b])
+        t1 = float(starts[end_b]) if end_b < len(starts) else t0 + bar_sec * (end_b - b)
+        tones = chord_tones(chords[b], key, scale, base=base)
+        for m in tones:
+            jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+            out.append({"t0": round(t0 + jt, 3), "t1": round(t1 + overlap, 3),
+                        "midi": float(m), "vel": 70})
+        b = end_b
+    return out
+
+
+def _diatonic_step(midi: int, pcs: list[int], steps: int) -> int:
+    """按调内音级走 steps 步（正=上行，负=下行），返回最近的调内音。"""
+    m = int(round(midi))
+    s = 0
+    guard = 0
+    while s < abs(steps) and guard < 48:
+        m += 1 if steps > 0 else -1
+        if (m % 12) in pcs:
+            s += 1
+        guard += 1
+    while (m % 12) not in pcs:
+        m += 1 if steps > 0 else -1
+    return m
+
+
+def counter_notes(lead: list[dict], an: dict, key: str | None, scale: str | None,
+                  base: int = 57, max_slots: int = 3, humanize: float = 0.012,
+                  seed: int = 23) -> list[dict]:
+    """对位副旋律：另一件乐器**在主旋律没起音的地方接话**。
+
+    人工编曲不会让俩乐器从头到尾齐奏，第二件乐器要挑空位说话：
+    - 按原曲鼓点权重找可以落子的 1/16 拍位，跳过主旋律正在起音的拍位（不撞句头）；
+    - 主歌每小节最多 1~2 个落点、副歌 3 个，彼此至少隔 3 个拍位（不机关枪）；
+    - 音高在调内音阶上做**拱形级进**（先上行后下行），句尾归到本小节和弦音；
+    - 时值连到下一个落点（legato 留 20 ms 气口），力度比主旋律轻，站到伴奏一侧。
+    """
+    pcs = _scale_pcs(key, scale)
+    chords = [str(c) for c in (an.get("chordsPerBar") or an.get("chords") or [])]
+    if not pcs or not chords:
+        return []
+    g = _bars_grid(an)
+    starts, bar_sec, nbars = g["starts"], g["barSec"], g["n"]
+    n = min(len(chords), nbars, len(starts))
+    if n <= 0:
+        return []
+    levels = _section_of(an, n)
+    w = _groove_weights(an)
+    onsets = sorted(float(x["t0"]) for x in lead if x.get("midi") is not None)
+    rng = np.random.default_rng(int(seed))
+    out: list[dict] = []
+    prev = int(base)
+    prev_up = True
+    for b in range(n):
+        t0 = float(starts[b])
+        bar_len = max(bar_sec * 0.6, (float(starts[b + 1]) - t0) if b + 1 < len(starts) else bar_sec)
+        step = bar_len / 16.0
+        lv = levels[b] if b < len(levels) else "A"
+        tones = chord_tones(chords[b], key, scale, base=base)
+        pool = sorted({int(t + 12 * o) for t in tones for o in (-1, 0, 1)
+                       if base - 7 <= int(t + 12 * o) <= base + 12})
+        lo, hi = base - 7, base + 12
+        # 候选拍位：鼓点权重高的格子，且主旋律在这一拍没有起音
+        cand = []
+        for s in range(16):
+            ts = t0 + s * step
+            if any(abs(o - ts) < step * 0.55 for o in onsets):
+                continue
+            if s == 0 and b == 0:
+                continue
+            cand.append((-(w[s] if w else 0.5), s))
+        cand.sort()
+        want = int(min(max_slots, 2 if lv == "A" else 3))
+        slots: list[int] = []
+        for _wt, s in cand:
+            if len(slots) >= want:
+                break
+            if all(abs(s - q) >= 3 for q in slots):
+                slots.append(s)
+        slots.sort()
+        if not slots:
+            continue
+        cnt = len(slots)
+        if b == 0:
+            up = True
+        else:
+            # 乐句方向：大多少节反向一次，偶尔连着同向（人写旋律不是交替开关）
+            up = (not prev_up) if rng.random() < 0.72 else prev_up
+        prev_up = up
+        mag = 2 if rng.random() < 0.3 else 1
+        start = min(pool, key=lambda t: abs(t - prev))
+        if start == prev:                                   # 别原地重复，先级进一格
+            start = _diatonic_step(start, pcs, mag if up else -mag)
+        cur = int(max(lo, min(hi, start)))
+        for k, s in enumerate(slots):
+            last = (k == cnt - 1)
+            if cnt == 1:
+                # 一小节只说一句话时，级进离开上一句，不要每小节一个同音
+                cur = int(max(lo, min(hi, _diatonic_step(cur, pcs, mag if up else -mag))))
+            elif last and (b % 4 == 3):
+                cur = int(round(min(pool, key=lambda t: abs(t - cur))))     # 四小节乐句尾才归到和弦音
+            elif last:
+                cur = int(max(lo, min(hi, _diatonic_step(cur, pcs, mag if up else -mag))))
+            else:
+                # 前半句上行 / 后半句下行 → 拱形乐句
+                dirn = (mag if k < cnt / 2.0 else -mag) if up else (-mag if k < cnt / 2.0 else mag)
+                cur = _diatonic_step(cur, pcs, dirn)
+            cur = int(max(lo, min(hi, cur)))
+            t1s = slots[k + 1] if k + 1 < len(slots) else 16
+            jt = float(rng.normal(0.0, humanize)) if humanize > 0 else 0.0
+            t = t0 + s * step + jt
+            out.append({"t0": round(max(0.0, t), 3),
+                        "t1": round(max(t + 0.12, t0 + t1s * step - 0.02 + jt), 3),
+                        "midi": float(cur),
+                        "vel": int(62 if lv == "A" else 70) - (4 if last else 0)})
+            prev = cur
+    return out
 
 def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
            humanize: float = 0.25, pan: float = 0.0, tail_sec: float = 1.2,
@@ -457,3 +669,8 @@ def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
     if pk > 0.7:
         buf *= 0.7 / pk
     return buf if pk > 1e-6 else None
+
+
+
+
+

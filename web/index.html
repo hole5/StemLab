@@ -249,8 +249,9 @@
           <option value="solo">齐奏（所有乐器同一条线，单音）</option>
         </select></label>
         <div class="grid2">
-          <label class="field"><span>伴奏节奏型（用原曲逐小节和弦）</span><select id="melComp">
-            <option value="arp8" selected>八分琶音</option>
+          <label class="field"><span>伴奏节奏型（跟原曲鼓点）</span><select id="melComp">
+            <option value="groove" selected>跟原曲节奏指纹</option>
+            <option value="arp8">八分琶音</option>
             <option value="broken">四分分解</option>
             <option value="stab">切分砸和弦</option>
             <option value="offbeat">反拍和弦</option>
@@ -263,8 +264,47 @@
             <option value="rhodes">Rhodes 电钢</option>
             <option value="guitar">电吉他</option>
             <option value="marimba">马林巴</option>
-            <option value="organ">管风琴</option>
+            <option value="steeldrum">钢鼓</option>
             <option value="cithara">里拉琴</option>
+          </select></label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>低音线</span><select id="melBass">
+            <option value="1" selected>加（每小节根音，乐句末五度）</option>
+            <option value="0">不加</option>
+          </select></label>
+          <label class="field"><span>低音乐器</span><select id="melBassInst">
+            <option value="bass" selected>电贝斯</option>
+            <option value="tuba">大号</option>
+            <option value="cello">大提琴</option>
+          </select></label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>和弦垫（连着不断）</span><select id="melPad">
+            <option value="1" selected>加（整小节持续 + 重叠）</option>
+            <option value="0">不加</option>
+          </select></label>
+          <label class="field"><span>垫音色</span><select id="melPadInst">
+            <option value="organ" selected>管风琴</option>
+            <option value="cello">大提琴</option>
+            <option value="squidpipes">风笛</option>
+            <option value="epiano">Wurlitzer 电钢</option>
+          </select></label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>对位副旋律（在主旋律空隙接话）</span><select id="melCounter">
+            <option value="1" selected>加（另一件乐器插空呼应）</option>
+            <option value="0">不加</option>
+          </select></label>
+          <label class="field"><span>对位乐器</span><select id="melCounterInst">
+            <option value="cello" selected>大提琴</option>
+            <option value="erhu">二胡</option>
+            <option value="flute">长笛</option>
+            <option value="marimba">马林巴</option>
+            <option value="rhodes">Rhodes 电钢</option>
+            <option value="sax">萨克斯</option>
+            <option value="ganjo">班卓</option>
+            <option value="guitar">民谣吉他</option>
           </select></label>
         </div>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>

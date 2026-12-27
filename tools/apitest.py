@@ -177,15 +177,16 @@ def make_groove(path, sr=48000, bpm=100.0, bars=8):
     return path
 
 
-def make_lead(path, sr=48000):
-    """造一段单声部旋律（无伴奏）：8 个音、每音 0.5 s，用来测"主旋律提取 + 乐器演奏"。"""
+def make_lead(path, sr=48000, gap=0.0):
+    """造一段单声部旋律（无伴奏）：8 个音、每音 0.5 s；gap>0 时音与音之间留静音，
+    用来测"对位副旋律在主旋律空隙接话"。"""
     notes = [69, 72, 74, 76, 74, 72, 71, 69]          # A4 C5 D5 E5 D5 C5 B4 A4
     dur = 0.5
-    total = int(len(notes) * dur * sr)
+    total = int(len(notes) * (dur + gap) * sr)
     t = np.arange(total) / sr
     x = np.zeros(total, dtype=np.float32)
     for i, m in enumerate(notes):
-        s0 = int(i * dur * sr)
+        s0 = int(i * (dur + gap) * sr)
         n = int(dur * sr)
         tt = np.arange(n) / sr
         f = 440.0 * 2 ** ((m - 69) / 12.0)
@@ -668,6 +669,7 @@ def main():
         code, rm = jreq("/api/melody", "POST", {
             "trackId": lid, "insts": ["flute", "erhu"], "source": "mix",
             "octave": 0, "simplify": 0.35, "levelDb": -9,
+            "bass": False, "pad": False, "comp": "none",
         })
         mm = rm.get("meta") or {}
         mtracks = rm.get("tracks") or []
@@ -685,7 +687,7 @@ def main():
         check("主旋律配器没选乐器返回 400", code == 400, code)
         # 音乐化重奏：默认开，音符收整半音并标出调性；可关掉回到原始音高轨迹
         code, rm2 = jreq("/api/melody", "POST", {
-            "trackId": lid, "insts": ["flute"], "source": "mix", "musical": False, "layout": "solo"})
+            "trackId": lid, "insts": ["flute"], "source": "mix", "musical": False, "layout": "solo", "bass": False, "pad": False, "comp": "none", "bass": False, "pad": False})
         m2 = rm2.get("meta") or {}
         check("关掉音乐化重奏也能出 1 条轨且标明 musical=false",
               code == 200 and len(rm2.get("tracks") or []) == 1 and m2.get("musical") is False,
@@ -693,14 +695,14 @@ def main():
         # 织体：分声部才有和声；齐奏就是每件乐器一条同度轨
         code, rl2 = jreq("/api/melody", "POST", {
             "trackId": lid, "insts": ["flute", "erhu", "marimba"], "source": "mix",
-            "layout": "full"})
+            "layout": "full", "bass": False, "pad": False, "comp": "none", "bass": False, "pad": False})
         names2 = [t.get("name") or "" for t in (rl2.get("tracks") or [])]
         check("织体 full 出 4 个声部且后三个是和声",
               code == 200 and len(names2) == 4 and names2[0].startswith("主旋律")
               and all(nm.find("和声") >= 0 for nm in names2[1:]),
               names2)
         code, rl3 = jreq("/api/melody", "POST", {
-            "trackId": lid, "insts": ["flute", "erhu"], "source": "mix", "layout": "solo"})
+            "trackId": lid, "insts": ["flute", "erhu"], "source": "mix", "layout": "solo", "bass": False, "pad": False, "comp": "none", "bass": False, "pad": False})
         names3 = [t.get("name") or "" for t in (rl3.get("tracks") or [])]
         check("织体 solo 时每件乐器各出一条同度轨",
               code == 200 and len(names3) == 2 and all(nm.startswith("主旋律") for nm in names3),
@@ -708,7 +710,7 @@ def main():
         # 节奏伴奏层：按原曲逐小节和弦生成琶音
         code, rl4 = jreq("/api/melody", "POST", {
             "trackId": lid, "insts": ["flute"], "source": "mix", "layout": "solo",
-            "comp": "arp8", "compInst": "piano"})
+            "comp": "arp8", "compInst": "piano", "bass": False, "pad": False})
         names4 = [t.get("name") or "" for t in (rl4.get("tracks") or [])]
         m4c = rl4.get("meta") or {}
         check("伴奏层按逐小节和弦出琶音轨",
@@ -717,17 +719,52 @@ def main():
               {"names": names4, "compNotes": m4c.get("compNotes")})
         code, rl5 = jreq("/api/melody", "POST", {
             "trackId": lid, "insts": ["flute"], "source": "mix", "layout": "solo",
-            "comp": "none"})
+            "comp": "none", "bass": False, "pad": False})
         names5 = [t.get("name") or "" for t in (rl5.get("tracks") or [])]
         check("伴奏选 none 时不出伴奏轨",
               code == 200 and not any(nm.startswith("伴奏") for nm in names5), names5)
+        # 编曲层：低音线 + 和弦垫（连奏/持续）必须真的出来，且时值不是单音
+        code, rl6 = jreq("/api/melody", "POST", {
+            "trackId": lid, "insts": ["flute"], "source": "mix", "layout": "solo",
+            "comp": "groove", "bass": True, "pad": True})
+        names6 = [t.get("name") or "" for t in (rl6.get("tracks") or [])]
+        m6 = rl6.get("meta") or {}
+        check("编曲层出低音线 + 和弦垫 + 节奏型三条轨",
+              code == 200 and any(nm.startswith("低音线") for nm in names6)
+              and any(nm.startswith("和弦垫") for nm in names6)
+              and any(nm.startswith("伴奏") for nm in names6),
+              names6)
+        check("低音/和弦垫不因采样缺失被丢掉",
+              bool(m6.get("bass")) and bool(m6.get("pad")) and m6.get("bassInst")
+              and m6.get("padInst"),
+              {"bass": m6.get("bass"), "pad": m6.get("pad")})
+        # 对位副旋律：只在主旋律空隙接话，必须真的出来且是调内级进
+        lead2 = make_lead(os.path.join(TMP, "lead_gap.wav"), gap=0.7)
+        code, rl2b = jreq("/api/tracks?name=leadgap", "POST", open(lead2, "rb").read(),
+                          ctype="application/octet-stream")
+        lid2b = (rl2b.get("track") or {}).get("id")
+        code, rl7 = jreq("/api/melody", "POST", {
+            "trackId": lid2b, "insts": ["flute"], "source": "mix", "layout": "solo",
+            "comp": "none", "bass": False, "pad": False,
+            "counter": True, "counterInst": "cello"})
+        names7 = [t.get("name") or "" for t in (rl7.get("tracks") or [])]
+        m7 = rl7.get("meta") or {}
+        check("对位副旋律出独立一条轨且音节数 > 0",
+              code == 200 and any(nm.startswith("对位") for nm in names7)
+              and int(m7.get("counterNotes") or 0) > 0,
+              {"names": names7, "counterNotes": m7.get("counterNotes")})
+        check("对位副旋律关闭时不出对位轨",
+              all(t.get("name") or "" for t in (rl6.get("tracks") or []))
+              and not any((t.get("name") or "").startswith("对位")
+                          for t in (rl6.get("tracks") or [])),
+              [t.get("name") for t in (rl6.get("tracks") or [])])
         code, _ = jreq("/api/melody", "POST", {"trackId": "nope_id", "insts": ["flute"]})
         check("主旋律配器轨道不存在返回 404", code == 404, code)
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
-        for x in made + made4 + mtracks + [rl.get("track") or {}] + (rl2.get("tracks") or []) + (rl3.get("tracks") or []) + (rl4.get("tracks") or []) + (rl5.get("tracks") or []):
+        for x in made + made4 + mtracks + [rl.get("track") or {}] + (rl2.get("tracks") or []) + (rl3.get("tracks") or []) + (rl4.get("tracks") or []) + (rl5.get("tracks") or []) + (rl6.get("tracks") or []) + (rl7.get("tracks") or []) + [rl2b.get("track") or {}]:
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 
@@ -1266,6 +1303,12 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
+
+
+
+
+
 
 
 
