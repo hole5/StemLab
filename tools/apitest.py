@@ -682,6 +682,13 @@ def main():
                "noteLast": mm.get("noteLast")})
         code, _ = jreq("/api/melody", "POST", {"trackId": lid, "insts": [], "source": "mix"})
         check("主旋律配器没选乐器返回 400", code == 400, code)
+        # 音乐化重奏：默认开，音符收整半音并标出调性；可关掉回到原始音高轨迹
+        code, rm2 = jreq("/api/melody", "POST", {
+            "trackId": lid, "insts": ["flute"], "source": "mix", "musical": False})
+        m2 = rm2.get("meta") or {}
+        check("关掉音乐化重奏也能出 1 条轨且标明 musical=false",
+              code == 200 and len(rm2.get("tracks") or []) == 1 and m2.get("musical") is False,
+              {"code": code, "musical": m2.get("musical")})
         code, _ = jreq("/api/melody", "POST", {"trackId": "nope_id", "insts": ["flute"]})
         check("主旋律配器轨道不存在返回 404", code == 404, code)
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))

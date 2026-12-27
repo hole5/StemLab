@@ -229,6 +229,7 @@ async function runMelody() {
       simplify: Number($('#melSimplify').value || 0.35),
       levelDb: Number($('#melLevel').value || -9),
       source: $('#melSource').value,
+      musical: String($('#melMusical') && $('#melMusical').value) !== '0',
     });
     S = r.state;
     for (const t of (r.tracks || [])) {
@@ -239,9 +240,14 @@ async function runMelody() {
     render(true);
     busy(false);
     const m = r.meta || {};
-    info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音，` +
+    const keyTxt = m.key ? ` · ${esc(m.key)} ${esc(m.scale || '')}` : '';
+    info.innerHTML = `已从 <b>${esc(m.source || '')}</b> 提到 <b>${m.notes}</b> 个音${keyTxt}，` +
+      `${m.musical ? '按拍网格 + 调内音 + 连奏重奏' : '按原始音高轨迹重奏'}，` +
       `用 ${(m.insts || []).length} 件乐器演奏（${(m.insts || []).map((i) => MEL_LABEL[i] || i).join(' / ')}），` +
       `覆盖 ${m.noteFirst}–${m.noteLast}s，用时 ${r.elapsed}s`;
+    if ($('#melKeyInfo')) {
+      $('#melKeyInfo').textContent = m.key ? `${m.key} ${m.scale || ''} · ${m.notes} 音` : '—';
+    }
     toast(`主旋律配器完成 · ${(m.insts || []).length} 条轨 · ${r.elapsed}s`, 'ok');
   } catch (e) {
     busy(false);

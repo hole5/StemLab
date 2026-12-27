@@ -73,7 +73,7 @@ def extract(tune: dict, an: dict, min_dur: float = 0.09,
     # 2) 中值平滑音高（保留时值），去掉颤音/滑音造成的半音抖
     pitches = _median([f["midi"] for f in fixed], 3)
     for f, p in zip(fixed, pitches):
-        f["midi"] = float(np.round(p * 2.0) / 2.0)         # 收成半音
+        f["midi"] = float(np.round(p))       # 收成整半音，不能留半音以下（否则听着是走音）
 
     # 3) 合并同音、短间隙
     merged: list[dict] = []
@@ -117,6 +117,104 @@ def extract(tune: dict, an: dict, min_dur: float = 0.09,
         out.append({"t0": round(t0, 3), "t1": round(t1, 3),
                     "midi": float(f["midi"]), "vel": vel})
     return out
+
+
+def _scale_set(key: str | None, scale: str | None) -> tuple[int, list[int]] | None:
+    """把调名/调式转成 (根音 pitch class, 音级列表)，用于把旋律收进调内。"""
+    if not key or not scale:
+        return None
+    try:
+        from .tune import key_pc, scale_steps
+        return key_pc(str(key)), scale_steps(str(scale))
+    except Exception:
+        return None
+
+
+def musicalize(notes: list[dict], an: dict, key: str | None = None, scale: str | None = None,
+               min_note: float = 0.12, phrase_gap: float = 1.6) -> list[dict]:
+    """把"逐帧提出来的一串音高"整理成**像人写的一条旋律**：
+
+    1. 起音吸到 1/16 网格（同一格里只留一个音，避免机关枪式重复）；
+    2. 音高收到整半音，再收进调内音（差 1 半音以内才动，不破坏旋律走向）；
+    3. 大跳（> 9 半音）按八度折返拉近，避免乐器突然窜高一个八度；
+    4. 连奏：乐句内每个音延长到下一个音的起音前 20 ms（不再出现"哒…哒…"的断续），
+       乐句末收在 1.5 拍内；最短时值 1/8 拍，最长 2 拍；
+    5. 力度按乐句弧线走（句中渐强到峰、句末回落），记号式演奏而不是一排平音。
+    """
+    if not notes:
+        return []
+    origin, step = _grid(an)
+    beat = max(0.12, step * 4.0)
+    gap_sec = beat * float(phrase_gap)
+    sc = _scale_set(key, scale)
+
+    def _q(t: float) -> float:
+        return origin + round((t - origin) / step) * step
+
+    # 1) 网格化起音 + 去重 + 音高归位
+    grid_notes: list[dict] = []
+    for n in sorted(notes, key=lambda x: float(x["t0"])):
+        t0 = _q(float(n["t0"]))
+        if t0 < 0:
+            t0 = origin
+        midi = int(round(float(n["midi"])))
+        if sc is not None:
+            root, steps = sc
+            pc = (midi - root) % 12
+            if pc not in steps:                       # 调外音：就近收进调内（±1 半音内）
+                for d in (1, -1, 2, -2):
+                    if (pc + d) % 12 in steps:
+                        midi += d
+                        break
+        if grid_notes and abs(t0 - grid_notes[-1]["t0"]) < step * 0.5:
+            # 同一格里已有音：只留音高更高的那一小段（旋律线通常在最上面）
+            if midi > grid_notes[-1]["midi"]:
+                grid_notes[-1].update({"midi": midi, "raw": float(n["t1"]) - float(n["t0"])})
+            else:
+                grid_notes[-1]["raw"] = max(grid_notes[-1]["raw"], float(n["t1"]) - float(n["t0"]))
+            continue
+        grid_notes.append({"t0": t0, "midi": midi,
+                           "raw": max(0.05, float(n["t1"]) - float(n["t0"]))})
+    if not grid_notes:
+        return []
+
+    # 2) 八度折返：与上一个音差超过 9 半音就按八度拉近
+    for i in range(1, len(grid_notes)):
+        prev = grid_notes[i - 1]["midi"]
+        m = grid_notes[i]["midi"]
+        while m - prev > 9:
+            m -= 12
+        while prev - m > 9:
+            m += 12
+        grid_notes[i]["midi"] = m
+
+    # 3) 时值：默认到下一个音（连奏），乐句末按原始长度收
+    for i, n in enumerate(grid_notes):
+        nxt = grid_notes[i + 1] if i + 1 < len(grid_notes) else None
+        if nxt is not None and (nxt["t0"] - n["t0"]) <= gap_sec:
+            n["t1"] = max(n["t0"] + step, nxt["t0"] - 0.02)      # 连奏：留 20 ms 气口
+        else:
+            n["t1"] = n["t0"] + min(max(n["raw"], step * 2), beat * 2.0)
+        n["t1"] = min(n["t1"], n["t0"] + beat * 2.0)
+        if n["t1"] - n["t0"] < max(min_note, step):
+            n["t1"] = n["t0"] + max(min_note, step)
+
+    # 4) 力度：按乐句弧线（句中起峰）＋ 音高微调
+    phrase_start = 0
+    for i in range(len(grid_notes) + 1):
+        end = (i == len(grid_notes)) or (i + 1 < len(grid_notes)
+                                        and grid_notes[i + 1]["t0"] - grid_notes[i]["t0"] > gap_sec)
+        if end and i > phrase_start:
+            seg = grid_notes[phrase_start:i + 1]
+            k = max(1, len(seg) - 1)
+            for j, n in enumerate(seg):
+                arc = np.sin(np.pi * (j / k)) if len(seg) > 1 else 0.6
+                n["vel"] = int(round(84 + 24 * arc + 1.2 * (n["midi"] - 62)))
+                n["vel"] = max(64, min(116, n["vel"]))
+            phrase_start = i + 1
+
+    return [{"t0": round(float(n["t0"]), 3), "t1": round(float(n["t1"]), 3),
+             "midi": float(n["midi"]), "vel": int(n.get("vel") or 90)} for n in grid_notes]
 
 
 def _fit_shift(inst, notes: list[dict], octave: int) -> int:

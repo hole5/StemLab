@@ -817,13 +817,21 @@ class Api(BaseHTTPRequestHandler):
                     return
 
         # 3) 提旋律（按参数缓存，同一首歌不同 simplify 各一份）
-        sig = f"{tr['id']}_{'voc' if src_label.startswith('Demucs') else 'mix'}_{round(simplify, 2)}"
+        musical = payload.get("musical")
+        musical = True if musical is None else bool(musical)
+        sig = (f"{tr['id']}_{'voc' if src_label.startswith('Demucs') else 'mix'}_"
+               f"{round(simplify, 2)}_{'mus' if musical else 'raw'}v2")
         note_cache = os.path.join(project.DATA, "analysis", f"mel_{sig}.json")
         notes = None
+        key_name = scale_name = None
+        raw_count = 0
         if os.path.isfile(note_cache):
             try:
                 with open(note_cache, encoding="utf-8") as f:
-                    notes = json.load(f).get("notes")
+                    blob = json.load(f)
+                notes = blob.get("notes")
+                key_name, scale_name = blob.get("key"), blob.get("scale")
+                raw_count = int(blob.get("rawCount") or 0)
             except Exception:
                 notes = None
         t_tune = 0.0
@@ -831,11 +839,16 @@ class Api(BaseHTTPRequestHandler):
             ts = time.time()
             tu = tunemod.analyze(mono, sr)
             t_tune = time.time() - ts
+            key_name, scale_name = tu.get("key"), tu.get("scale")
             notes = melody_mod.extract(tu, an, simplify=simplify)
+            raw_count = len(notes)
+            if notes and musical:
+                notes = melody_mod.musicalize(notes, an, key=key_name, scale=scale_name)
             try:
                 os.makedirs(os.path.dirname(note_cache), exist_ok=True)
                 with open(note_cache, "w", encoding="utf-8") as f:
-                    json.dump({"notes": notes, "source": src_label}, f, ensure_ascii=False)
+                    json.dump({"notes": notes, "source": src_label, "key": key_name,
+                               "scale": scale_name, "rawCount": raw_count}, f, ensure_ascii=False)
             except Exception:
                 pass
         if not notes:
@@ -868,6 +881,8 @@ class Api(BaseHTTPRequestHandler):
                     "state": project.load(),
                     "meta": {"insts": insts, "notes": len(notes), "source": src_label,
                              "octave": octave, "simplify": simplify, "levelDb": level_db,
+                             "musical": musical, "key": key_name, "scale": scale_name,
+                             "rawNotes": raw_count,
                              "noteFirst": notes[0]["t0"] if notes else 0,
                              "noteLast": notes[-1]["t1"] if notes else 0},
                     "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})

@@ -233,6 +233,13 @@
             <option value="mix">原混音</option>
           </select></label>
         </div>
+        <div class="grid2">
+          <label class="field"><span>重奏方式</span><select id="melMusical">
+            <option value="1" selected>音乐化重奏（对齐拍网格 + 调内音 + 连奏）</option>
+            <option value="0">忠实原唱（音高轨迹原样，容易发涩）</option>
+          </select></label>
+          <label class="field"><span>音域提示</span><output id="melKeyInfo">—</output></label>
+        </div>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>
         <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。</p>
       </div>
