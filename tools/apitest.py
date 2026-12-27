@@ -671,8 +671,9 @@ def main():
         })
         mm = rm.get("meta") or {}
         mtracks = rm.get("tracks") or []
-        check("主旋律配器 200 且按乐器各出一条轨",
-              code == 200 and len(mtracks) == 2 and all(t.get("kind") == "melody" for t in mtracks),
+        check("主旋律配器 200 且默认出主旋律 + 三度 + 五度三轨",
+              code == 200 and len(mtracks) == 3 and all(t.get("kind") == "melody" for t in mtracks)
+              and "和声" in (mtracks[1].get("name") or "") and "和声" in (mtracks[2].get("name") or ""),
               [t.get("name") for t in mtracks])
         check("提到旋律音符且标出来源", int(mm.get("notes") or 0) >= 3 and bool(mm.get("source")),
               {"notes": mm.get("notes"), "source": mm.get("source")})
@@ -684,18 +685,33 @@ def main():
         check("主旋律配器没选乐器返回 400", code == 400, code)
         # 音乐化重奏：默认开，音符收整半音并标出调性；可关掉回到原始音高轨迹
         code, rm2 = jreq("/api/melody", "POST", {
-            "trackId": lid, "insts": ["flute"], "source": "mix", "musical": False})
+            "trackId": lid, "insts": ["flute"], "source": "mix", "musical": False, "layout": "solo"})
         m2 = rm2.get("meta") or {}
         check("关掉音乐化重奏也能出 1 条轨且标明 musical=false",
               code == 200 and len(rm2.get("tracks") or []) == 1 and m2.get("musical") is False,
               {"code": code, "musical": m2.get("musical")})
+        # 织体：分声部才有和声；齐奏就是每件乐器一条同度轨
+        code, rl2 = jreq("/api/melody", "POST", {
+            "trackId": lid, "insts": ["flute", "erhu", "marimba"], "source": "mix",
+            "layout": "full"})
+        names2 = [t.get("name") or "" for t in (rl2.get("tracks") or [])]
+        check("织体 full 出 4 个声部且后三个是和声",
+              code == 200 and len(names2) == 4 and names2[0].startswith("主旋律")
+              and all(nm.find("和声") >= 0 for nm in names2[1:]),
+              names2)
+        code, rl3 = jreq("/api/melody", "POST", {
+            "trackId": lid, "insts": ["flute", "erhu"], "source": "mix", "layout": "solo"})
+        names3 = [t.get("name") or "" for t in (rl3.get("tracks") or [])]
+        check("织体 solo 时每件乐器各出一条同度轨",
+              code == 200 and len(names3) == 2 and all(nm.startswith("主旋律") for nm in names3),
+              names3)
         code, _ = jreq("/api/melody", "POST", {"trackId": "nope_id", "insts": ["flute"]})
         check("主旋律配器轨道不存在返回 404", code == 404, code)
         check("分轨不削波（峰值 ≤ 0.95）", float(m3.get("peak") or 9) <= 0.95, m3.get("peak"))
         for x in (rs.get("track") or {}, rs2.get("track") or {}):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
-        for x in made + made4 + mtracks + [rl.get("track") or {}]:
+        for x in made + made4 + mtracks + [rl.get("track") or {}] + (rl2.get("tracks") or []) + (rl3.get("tracks") or []):
             if x.get("id"):
                 jreq("/api/tracks/" + x["id"], "DELETE")
 
@@ -1234,6 +1250,8 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
+
 
 
 

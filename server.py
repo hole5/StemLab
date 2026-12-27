@@ -855,24 +855,72 @@ class Api(BaseHTTPRequestHandler):
             self._err("没提到旋律（这段可能没有稳定音高，试试换人声更清楚的歌）", 400)
             return
 
-        # 4) 逐件乐器渲染
+        # 4) 多声部渲染：主旋律 + 调内和声声部，各声部用不同乐器（真正的"和声织体"）
         base = 10.0 ** (level_db / 20.0)
-        pans = [-0.28, 0.0, 0.28, -0.45, 0.45, 0.16]
+        pans = [0.0, -0.30, 0.30, -0.45, 0.45, 0.16]
+        layout = str(payload.get("layout") or "third5")
+        voices = melody_mod.LAYOUT_VOICES.get(layout) or melody_mod.LAYOUT_VOICES["third5"]
         state = project.load()
         made = []
-        for i, iid in enumerate(insts):
-            y = melody_mod.render(notes, iid, octave=octave, level=base,
-                                  pan=pans[i % len(pans)], seed=20261227 + i)
+        cols = ["#F87171", "#FBBF24", "#34D399", "#60A5FA", "#C084FC", "#F472B6"]
+        plan = []
+        anchor = None
+        if layout == "solo":                      # 齐奏：每件乐器演奏同一条旋律
+            for iid in insts:
+                plan.append((0, "主旋律", 0.0, iid))
+        else:
+            # 分声部：按"声部目标音高落在哪件乐器音域里"来分配乐器，
+            # 二胡最高只到 G4，硬让它拉高音区三度会被推到低一个八度、和声就散了
+            m0 = float(np.median([n["midi"] for n in notes]))
+            med0 = m0 + float(melody_mod._fit_shift(instruments.get(insts[0]), notes, octave))
+            free = list(insts)
+            for vi, (steps, vlabel, vdb) in enumerate(voices):
+                vv = melody_mod.voice_notes(notes, key_name, scale_name, steps)
+                mv = float(np.median([n["midi"] for n in vv])) if vv else m0
+                want = med0 + (mv - m0)
+
+                def _cost(iid):
+                    inst = instruments.get(iid)
+                    lo, hi = (inst.keys if inst else (0, 127))
+                    if lo + 2 <= want <= hi - 2:
+                        return abs(want - (lo + hi) / 2.0) * 0.01
+                    return 100.0 + min(abs(want - lo), abs(want - hi))
+                pick = min(free or insts, key=_cost)
+                if free:
+                    free.remove(pick)
+                plan.append((steps, vlabel, vdb, pick))
+        for vi, (steps, vlabel, vdb, iid) in enumerate(plan):
+            vnotes = melody_mod.voice_notes(notes, key_name, scale_name, steps)
+            if not vnotes:
+                continue
+            g = base * (10.0 ** (vdb / 20.0))
+            # 和声声部以主旋律为锚：锚点 = 主旋律绝对音高 + 该声部自身的相对位移，
+            # 这样三度下就落在主旋律下方三四度，而不是被乐器音域推到别的八度
+            anc = None
+            if steps != 0 and anchor is not None:
+                m0 = float(np.median([n["midi"] for n in notes]))
+                mv = float(np.median([n["midi"] for n in vnotes]))
+                anc = anchor + (mv - m0)
+            y = melody_mod.render(vnotes, iid, octave=octave, level=g,
+                                  pan=pans[vi % len(pans)], seed=20261227 + vi,
+                                  anchor=None if steps == 0 else anc)
             if y is None:
                 continue
+            if steps == 0 and anchor is None:
+                inst0 = instruments.get(iid)
+                if inst0 is not None:
+                    anchor = float(np.median([n["midi"] for n in vnotes])) + \
+                        float(melody_mod._fit_shift(inst0, vnotes, octave))
             fname = f"{project.new_id('ml')}.wav"
             audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
             label = arranger.TIMBRE_LABEL.get(iid, iid)
-            col = ["#F87171", "#FBBF24", "#34D399", "#60A5FA", "#C084FC", "#F472B6"][i % 6]
+            nm = (f"主旋律·{label}" if steps == 0 else f"和声·{vlabel}·{label}") + f" · {tr['name'][:10]}"
             made.append(project.add_track(
-                state, name=f"主旋律·{label} · {tr['name'][:10]}", file=fname,
+                state, name=nm, file=fname,
                 duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
-                kind="melody", color=col, start=0.0))
+                kind="melody", color=cols[vi % len(cols)], start=0.0))
+            if len(made) >= 6:
+                break
         if not made:
             self._err("渲染失败（乐器采样可能缺失）", 400)
             return
@@ -882,7 +930,8 @@ class Api(BaseHTTPRequestHandler):
                     "meta": {"insts": insts, "notes": len(notes), "source": src_label,
                              "octave": octave, "simplify": simplify, "levelDb": level_db,
                              "musical": musical, "key": key_name, "scale": scale_name,
-                             "rawNotes": raw_count,
+                             "rawNotes": raw_count, "layout": layout,
+                             "voices": [v[1] for v in voices][:len(made)],
                              "noteFirst": notes[0]["t0"] if notes else 0,
                              "noteLast": notes[-1]["t1"] if notes else 0},
                     "elapsed": round(time.time() - t0, 2), "tuneSec": round(t_tune, 1)})

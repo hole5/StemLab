@@ -238,8 +238,16 @@
             <option value="1" selected>音乐化重奏（对齐拍网格 + 调内音 + 连奏）</option>
             <option value="0">忠实原唱（音高轨迹原样，容易发涩）</option>
           </select></label>
-          <label class="field"><span>音域提示</span><output id="melKeyInfo">—</output></label>
+          <label class="field"><span>调性</span><output id="melKeyInfo">—</output></label>
         </div>
+        <label class="field"><span>织体（多声部才有和声，不是单音）</span><select id="melLayout">
+          <option value="third5" selected>主旋律 + 三度下 + 五度下（每个声部一件乐器）</option>
+          <option value="third">主旋律 + 三度下</option>
+          <option value="full">主旋律 + 三度 + 五度 + 低八度（最厚）</option>
+          <option value="octave">主旋律 + 低八度（加厚不加和声）</option>
+          <option value="top">主旋律 + 三度上 + 五度上（更亮）</option>
+          <option value="solo">齐奏（所有乐器同一条线，单音）</option>
+        </select></label>
         <button class="btn primary wide" id="melRun">提取旋律并用这些乐器演奏</button>
         <p class="note" id="melInfo">流程：Demucs 分人声 → YIN 提音高 → 八度纠错 + 平滑 → 吸附原曲 1/16 网格 → 每件乐器按自己音域移八度演奏（真采样多层力度）。旋律与节奏跟原曲同一句话，只是换了乐器。</p>
       </div>

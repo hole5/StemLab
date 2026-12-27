@@ -217,11 +217,31 @@ def musicalize(notes: list[dict], an: dict, key: str | None = None, scale: str |
              "midi": float(n["midi"]), "vel": int(n.get("vel") or 90)} for n in grid_notes]
 
 
-def _fit_shift(inst, notes: list[dict], octave: int) -> int:
-    """把旋律整体移到这件乐器好听的音域里（用户选的八度优先，其次自动就近）。"""
+def _fit_shift(inst, notes: list[dict], octave: int,
+               anchor: float | None = None) -> int:
+    """把声部移到这件乐器好听的音域里。
+
+    anchor 不为 None（和声声部）时，**以主旋律的绝对音高为参照**，把本声部挪到
+    离主旋律最近的八度上——各声部各按自己音域找位置的话，三度下会被塞到低两个
+    八度，和声就散了，听起来还是单音。
+    """
     lo, hi = inst.keys
     med = float(np.median([n["midi"] for n in notes])) if notes else 60.0
     shift = int(octave) * 12
+    if anchor is not None:
+        # 先对齐到主旋律附近（±6 半音内），再保证落在乐器音域里
+        while med + shift - anchor > 6:
+            shift -= 12
+        while anchor - (med + shift) > 6:
+            shift += 12
+        for _ in range(4):
+            if med + shift < lo + 2:
+                shift += 12
+            elif med + shift > hi - 2:
+                shift -= 12
+            else:
+                break
+        return shift
     for _ in range(4):
         if med + shift < lo + 3:
             shift += 12
@@ -232,14 +252,71 @@ def _fit_shift(inst, notes: list[dict], octave: int) -> int:
     return shift
 
 
+def _scale_pcs(key: str | None, scale: str | None) -> list[int] | None:
+    sc = _scale_set(key, scale)
+    if sc is None:
+        return None
+    root, steps = sc
+    return sorted({(root + s) % 12 for s in steps})
+
+
+def diatonic_shift(midi: float, key: str | None, scale: str | None, steps: int) -> int:
+    """按"调内音级"上下移动 N 级（steps<0 向下），返回整数 midi。
+
+    和声要的是调内三度/五度，不是"减固定半音"——固定半音在自然小调/五声里会出调外音。
+    """
+    pcs = _scale_pcs(key, scale)
+    if not pcs:
+        return int(round(midi)) + int(steps) * 2      # 没调性信息就按全音近似
+    base = max(-12, min(120, int(round(midi))))
+    cands = [m for m in range(base - 30, base + 31) if m % 12 in pcs]
+    if not cands:
+        return int(round(midi)) + int(steps) * 2
+    i = min(range(len(cands)), key=lambda k: abs(cands[k] - midi))
+    j = max(0, min(len(cands) - 1, i + int(steps)))
+    return int(cands[j])
+
+
+def voice_notes(notes: list[dict], key: str | None, scale: str | None,
+                steps: int) -> list[dict]:
+    """把一条旋律整体生成某个和声声部（steps = 调内音级位移，0 = 同度）。"""
+    if steps == 0:
+        return [dict(n) for n in notes]
+    out = []
+    for n in notes:
+        m = diatonic_shift(n["midi"], key, scale, steps)
+        out.append({"t0": n["t0"], "t1": n["t1"], "midi": float(m),
+                    "vel": max(60, min(116, int(n.get("vel") or 90) - 6))})
+    return out
+
+
+LAYOUT_VOICES = {
+    # 织体 -> [(调内音级位移, 标签, 相对电平 dB)]
+    "solo": [(0, "主旋律", 0.0)],
+    "third": [(0, "主旋律", 0.0), (-2, "三度下", -3.0)],
+    "third5": [(0, "主旋律", 0.0), (-2, "三度下", -3.0), (-4, "五度下", -6.0)],
+    "octave": [(0, "主旋律", 0.0), (-7, "低八度", -3.0)],
+    "full": [(0, "主旋律", 0.0), (-2, "三度下", -3.0), (-4, "五度下", -6.0),
+             (-7, "低八度", -8.0)],
+    "top": [(0, "主旋律", 0.0), (2, "三度上", -3.0), (4, "五度上", -6.0)],
+}
+
+
 def render(notes: list[dict], inst_id: str, octave: int = 0, level: float = 0.7,
            humanize: float = 0.25, pan: float = 0.0, tail_sec: float = 1.2,
-           seed: int = 20261227, sr: int = SR) -> np.ndarray | None:
-    """把音符表用一件乐器渲染成立体声轨（长度覆盖到最后一个音 + tail）。"""
+           seed: int = 20261227, sr: int = SR, shift: int | None = None,
+           anchor: float | None = None) -> np.ndarray | None:
+    """把音符表用一件乐器渲染成立体声轨（长度覆盖到最后一个音 + tail）。
+
+    shift 不为 None 时用外部给定的八度位移（多声部合成时必须共用同一个，
+    否则各声部会各自移八度，和声关系就散了）。
+    anchor 给和声声部用：以主旋律的绝对音高为参照就近选八度。
+    """
     inst = instruments_mod.get(inst_id)
     if inst is None or not notes:
         return None
-    shift = _fit_shift(inst, notes, octave)
+    if shift is None:
+        shift = _fit_shift(inst, notes, octave, anchor=anchor)
     rng = np.random.default_rng(seed)
     end = max(n["t1"] for n in notes) + tail_sec
     total = max(1, int(round(end * sr)))
