@@ -26,7 +26,7 @@ EQ_ROLES = ("pad", "comp", "counter", "bass")     # 只给这些"铺底/次要"�
 ROLE_PAN = {"melody": 0.06, "counter": -0.30, "bass": 0.0, "drums": 0.0,
             "pad": -0.15, "comp": 0.20, "audio": 0.0, "other": 0.0}
 ROLE_REV = {"melody": 0.12, "counter": 0.20, "bass": 0.0, "drums": 0.06,
-            "pad": 0.28, "comp": 0.18, "audio": 0.08, "other": 0.12}
+            "pad": 0.28, "comp": 0.18, "audio": 0.0, "other": 0.12}
 PRIMARY = ("melody", "audio", "other")     # 这些角色的频段不被削
 
 
@@ -143,32 +143,54 @@ def auto_mix(opts: dict | None = None) -> dict:
         r["eq"] = {"on": True, "hp": 0.0 if r["role"] in ("bass", "drums") else 60.0,
                    "mid": cut, "midF": float(BAND_FC[worst_b]), "midQ": 1.2}
 
-    # 3) 写回
+    # 2.5) 把"要写回去的完整参数"定型（界面直接照这张表显示，写回的就是它）
+    for r in rows:
+        eq = r.get("eq") or {}
+        if r["role"] == "audio":
+            # 原曲本身是成品混音：不再给它加混响、也不做低切，避免二次处理染色
+            r["eq"] = {"on": False, "low": 0.0, "mid": 0.0, "high": 0.0}
+            r["eqText"] = "不动（原曲已成型）"
+        elif eq.get("on") and (eq.get("mid") or 0) != 0:
+            r["eq"] = {"on": True, "hp": float(eq.get("hp") or 0.0), "low": 0.0,
+                       "mid": float(eq.get("mid")), "midF": float(eq.get("midF") or 1200.0),
+                       "midQ": float(eq.get("midQ") or 1.2), "high": 0.0}
+            r["eqText"] = f"削 {abs(r['eq']['mid']):.1f} dB @ {int(r['eq']['midF'])} Hz"
+            if r["eq"]["hp"]:
+                r["eqText"] += f" · 低切 {int(r['eq']['hp'])} Hz"
+        elif r["role"] in ("bass", "drums"):
+            r["eq"] = {"on": False, "low": 0.0, "mid": 0.0, "high": 0.0}
+            r["eqText"] = "不削"
+        else:
+            r["eq"] = {"on": True, "hp": 60.0, "low": 0.0, "mid": 0.0, "high": 0.0,
+                       "midF": 1200.0, "midQ": 1.0}
+            r["eqText"] = "低切 60 Hz"
+        if comp_on and r["role"] in ("pad", "comp", "counter"):
+            r["comp"] = {"on": True, "thr": -20.0, "ratio": 2.0,
+                         "att": 12.0, "rel": 140.0, "makeup": 1.0}
+            r["compText"] = "2:1 -20dB"
+        elif r["role"] == "drums":
+            r["comp"] = {"on": True, "thr": -16.0, "ratio": 1.6,
+                         "att": 20.0, "rel": 90.0, "makeup": 0.5}
+            r["compText"] = "1.6:1 -16dB"
+        else:
+            r["comp"] = {"on": False}
+            r["compText"] = "—"
+        r["pan"] = ROLE_PAN.get(r["role"], 0.0)
+        r["rev"] = round(ROLE_REV.get(r["role"], 0.1) * rev_scale, 3)
+
+    # 3) 写回（only 给了就只写这些轨——界面里用户勾掉的不动）
     applied = []
+    only = opts.get("only")
+    only_set = set(only) if isinstance(only, (list, tuple, set)) and only else None
     if apply:
         for r in rows:
+            if only_set is not None and r["id"] not in only_set:
+                continue
             tr = project.find(state, r["id"])
             if not tr:
                 continue
-            patch = {"gain": r["gain"], "pan": ROLE_PAN.get(r["role"], 0.0)}
-            fxp = {"rev": {"on": ROLE_REV.get(r["role"], 0.1) * rev_scale > 0.01,
-                           "send": round(ROLE_REV.get(r["role"], 0.1) * rev_scale, 3)}}
-            # 每次都写确定值，避免上一次的残留设置（比如上一版给鼓削过 200 Hz）留在轨上
-            if r.get("eq"):
-                fxp["eq"] = r["eq"]
-            elif r["role"] in ("bass", "drums"):
-                fxp["eq"] = {"on": False, "low": 0.0, "mid": 0.0, "high": 0.0}
-            else:
-                fxp["eq"] = {"on": True, "hp": 60.0, "low": 0.0, "mid": 0.0,
-                             "high": 0.0, "midF": 1200.0, "midQ": 1.0}
-            if comp_on and r["role"] in ("pad", "comp", "counter"):
-                fxp["comp"] = {"on": True, "thr": -20.0, "ratio": 2.0,
-                               "att": 12.0, "rel": 140.0, "makeup": 1.0}
-            elif r["role"] == "drums":
-                fxp["comp"] = {"on": True, "thr": -16.0, "ratio": 1.6,
-                               "att": 20.0, "rel": 90.0, "makeup": 0.5}
-            else:
-                fxp["comp"] = {"on": False}
+            patch = {"gain": r["gain"], "pan": r["pan"]}
+            fxp = {"rev": {"on": r["rev"] > 0.01, "send": r["rev"]}, "eq": r["eq"], "comp": r["comp"]}
             project.update_track(state, r["id"], patch)
             project.update_track(state, r["id"], {"fx": fxp})
             applied.append(r["id"])

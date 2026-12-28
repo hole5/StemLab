@@ -497,38 +497,15 @@ function close() {
 }
 
 /* ------------------------------------------------------------------ 一键智能混音 */
+/* 老的"点一下就写回"版本已换成 mixpanel.js 的面板（预演 → 勾选 → 写回 → 还原），
+   这里只留一个接口给别处调用，不做 UI。 */
 export async function autoMix(opts) {
   const d = await req('/api/mix/auto', post({ apply: true }));
   if (opts && opts.onState && d.state) opts.onState(d.state);
   return d;
 }
 
-async function runAutoMix(btn, opts) {
-  const label = btn.querySelector('.lbl');
-  const old = label ? label.textContent : btn.textContent;
-  btn.disabled = true;
-  if (label) label.textContent = '混音中…'; else btn.textContent = '混音中…';
-    try {
-      const d = await autoMix(opts);
-      const ROLE = { melody: '旋律', counter: '对位', bass: '低音', drums: '鼓',
-        pad: '垫底', comp: '伴奏', audio: '原曲', other: '其它' };
-      const rows = (d.tracks || []).slice(0, 5)
-        .map((r) => `${ROLE[r.role] || r.role} ${r.gainDb > 0 ? '+' : ''}${r.gainDb}dB`)
-        .join(' · ');
-      opts.toast(`已配平 ${d.applied.length} 轨：${rows}`, 'ok');
-  } catch (e) {
-    opts.toast(e.message, 'err');
-  } finally {
-    btn.disabled = false;
-    if (label) label.textContent = old; else btn.textContent = '智能混音';
-  }
-}
-
 export function initMidi(opts) {
   host = opts;
-  ['mixAuto', 'btnMixAuto'].forEach((id) => {
-    const btn = document.getElementById(id);
-    if (btn) btn.addEventListener('click', () => runAutoMix(btn, opts));
-  });
   window.addEventListener('resize', () => { if (trackId) resize(); });
 }

@@ -3,6 +3,7 @@ import { AudioEngine } from './audio.js';
 import { Timeline, fmt } from './timeline.js';
 import { openMidi, initMidi } from './midi.js';
 import { openScore, initScore } from './score.js';
+import { initMixPanel } from './mixpanel.js';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -152,6 +153,14 @@ const scoreHost = {
     toast(`已解析出 ${((d && d.midi && d.midi.notes) || []).length} 个音符，正在重排乐谱`, 'ok');
     return d;
   },
+};
+
+/* 智能混音面板的宿主回调：预演 → 勾选 → 写回混音台（可还原） */
+const mixHost = {
+  get dom() { return document; },
+  toast,
+  getState: () => api.state(),
+  onState(st) { if (!st) return; S = st; render(); },
 };
 
 function renderMixer() {
@@ -2694,6 +2703,7 @@ async function boot() {
   bindUI();
   initMidi(midiHost);
   initScore(scoreHost);
+  initMixPanel(mixHost);
 
   // 先拿工程把轨道画出来：caps 首次要探 Demucs / torch，慢的时候界面不该空着等
   try {
