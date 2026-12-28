@@ -255,7 +255,12 @@ export class AudioEngine {
     if (this.resolved.has(file)) return this.resolved.get(file);
     if (this.pending.has(file)) return this.pending.get(file);
     const p = (async () => {
-      const res = await fetch('/audio?f=' + encodeURIComponent(file));
+      let res;
+      try {
+        res = await fetch('/audio?f=' + encodeURIComponent(file));
+      } catch {
+        throw new Error('拿不到音频：本地服务没在跑（双击 start.bat 重启后刷新）');
+      }
       if (!res.ok) throw new Error('音频加载失败：' + file);
       const ab = await res.arrayBuffer();
       this.init();

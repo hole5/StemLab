@@ -1,5 +1,11 @@
 export async function req(url, opts) {
-  const res = await fetch(url, opts);
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch (e) {
+    // 服务没在跑 / 端口被占 / 中途被关：浏览器只会抛 "Failed to fetch"，对用户没有信息量
+    throw new Error('连不上本地服务（不是工程坏了）：确认 D:\\StemLab 的服务还在跑，双击 start.bat 重新启动后刷新页面');
+  }
   let data = null;
   try {
     data = await res.json();

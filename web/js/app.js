@@ -2731,16 +2731,25 @@ async function boot() {
   const need = S.tracks.filter((t) => !timeline.peaks.has(t.file));
   if (need.length) {
     busy(true, '正在载入波形…');
+    let failed = 0;
+    let lastErr = '';
     for (const t of need) {
       try {
         const buf = await engine.load(t.file);
         timeline.setPeaks(t.file, AudioEngine.peaks(buf));
       } catch (e) {
-        toast(`波形载入失败：${t.name}`, 'err');
+        failed++;
+        lastErr = e.message || String(e);
       }
     }
     busy(false);
     timeline.redrawAll();
+    // 全军覆没基本就一个原因：服务已经不在了（波形全空，看起来像工程坏了）
+    if (failed === need.length && need.length > 0) {
+      toast(`波形全部载入失败：${lastErr}`, 'err');
+    } else if (failed) {
+      toast(`有 ${failed} 条轨的波形没载上来（其它正常）`, 'err');
+    }
   }
   // 打开已存在的工程时同样先给个"整首"视野，长歌不会只露开头
   if (S.tracks.length) timeline.fit();
