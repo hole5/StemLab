@@ -74,6 +74,14 @@ LIB_TRIM = {"piano": 1.0, "bass": 2.1, "guitar": 1.6, "drums": 1.0,
 # 力度曲线已经录在样本里（vl1 就是轻打），再乘一遍会把弱奏压死
 NO_VEL_CURVE = {"drums"}
 
+# 这些库不做"力度跨层交叉淡化"：鼓的每一层就是一次不同力度的击打，混起来会糊成一团
+NO_LAYER_XFADE = {"drums"}
+# 只对"两层是真·不同音色"的库做交界淡化：原生多层库的层是同一音色不同强度、且录制电平
+# 已对齐，硬切换本来就不刺耳；混起来反而会因为两段录音不相关而在交界处掉 3 dB 音量。
+XFADE_ONLY = {"erhu", "squidpipes"}
+# 交界带宽度（占相邻两层中点间距的比例）：0.18 = 只在中间 36% 的力度区间里混
+XF_BAND = 0.18
+
 
 # ---------------------------------------------------------------- 工具
 
@@ -411,15 +419,10 @@ class Instrument:
         self._rr[key] = (i + 1) % 4096
         return cands[i % len(cands)]
 
-    # -- 播放 --------------------------------------------------------
-    def play(self, midi: float, vel: int = 100, dur: float | None = None,
-             rng: np.random.Generator | None = None, gain: float = 1.0,
-             detune_cents: float = 0.0, tail: float = 0.9,
-             pan: float | None = None) -> np.ndarray | None:
-        """取一个样本，按目标音高变速重采样，返回 48k 立体声。"""
-        r = self.pick(int(round(midi)), vel, rng)
-        if r is None:
-            return None
+    # -- 单层渲染（一个 region → 一段立体声，含本层 volume/pan/tune/力度音量）----
+    def _voice(self, r: dict, midi: float, vel: int, dur: float | None,
+               detune_cents: float, tail: float, gain: float,
+               pan: float | None, rng: np.random.Generator | None) -> np.ndarray | None:
         x = _load_sample(r["sample"])
         if x is None:
             return None
@@ -451,20 +454,103 @@ class Instrument:
             amp = 1.0                       # 鼓组样本的响度就是力度，别再乘一遍
         else:
             amp = (max(1, min(127, vel)) / 100.0) ** 1.15
-            # 单层/两层乐器：力度只改音量会显得"电子"——顺带把音色亮度也跟着力度走
+        amp *= _db_to_gain(r["volume"]) * gain * LIB_TRIM.get(self.id, 1.0)
+        p = r["pan"] if pan is None else pan
+        if rng is not None and abs(p) < 1e-6:
+            p = float(rng.uniform(-0.08, 0.08))
+        l = float(np.sqrt((1.0 - p) * 0.5)) * 1.414
+        rr = float(np.sqrt((1.0 + p) * 0.5)) * 1.414
+        y[:, 0] *= amp * l
+        y[:, 1] *= amp * rr
+        return y
+
+    # -- 力度层交界交叉淡化 -------------------------------------------
+    def _layer_pair(self, midi: int, vel: int):
+        """返回 (A 层 region, B 层 region, B 的权重)；不在交界带里给 None。
+
+        以前是"力度过半格就换采样"，两层库在交界上（二胡的 63/64 尤其明显）是音色断层。
+        这里在两层中点附近 ±XF_BAND 的力度区间里按 smoothstep 把两层混起来：过带之后仍是
+        纯真采样，不引入任何模拟滤波；只有落在带内的音才会多渲一层。
+        """
+        if self.id in NO_LAYER_XFADE or self.id not in XFADE_ONLY:
+            return None
+        regs = [r for r in self.regions
+                if r["lokey"] <= midi <= r["hikey"] and not r.get("cc")]
+        if len(regs) < 2:
+            return None
+        groups: dict[tuple, list] = {}
+        for r in regs:
+            groups.setdefault((r["lovel"], r["hivel"]), []).append(r)
+        if not 2 <= len(groups) <= 8:
+            return None
+        keys = sorted(groups, key=lambda k: (k[0] + k[1]) / 2.0)
+        centers = [(a + b) / 2.0 for a, b in keys]
+        if vel <= centers[0] or vel >= centers[-1]:
+            return None
+        i = 0
+        for j in range(len(centers) - 1):
+            if centers[j] <= vel <= centers[j + 1]:
+                i = j
+                break
+        gap = centers[i + 1] - centers[i]
+        if gap <= 0:
+            return None
+        t = (vel - centers[i]) / gap
+        if abs(t - 0.5) > XF_BAND:
+            return None
+        w = 0.5 + (t - 0.5) / (2.0 * XF_BAND)
+        w = float(w * w * (3.0 - 2.0 * w))           # smoothstep
+        if w <= 0.02 or w >= 0.98:
+            return None
+        ra = self._pick_from(groups[keys[i]], midi, vel)
+        rb = self._pick_from(groups[keys[i + 1]], midi, vel)
+        if ra is None or rb is None:
+            return None
+        return ra, rb, w
+
+    def _pick_from(self, cands: list, midi: int, vel: int):
+        cands = sorted(cands, key=lambda r: r["seq_pos"])
+        if len(cands) == 1:
+            return cands[0]
+        k = (midi, vel // 12, len(cands))
+        i = self._rr.get(k, 0)
+        self._rr[k] = (i + 1) % 4096
+        return cands[i % len(cands)]
+
+    # -- 播放 --------------------------------------------------------
+    def play(self, midi: float, vel: int = 100, dur: float | None = None,
+             rng: np.random.Generator | None = None, gain: float = 1.0,
+             detune_cents: float = 0.0, tail: float = 0.9,
+             pan: float | None = None) -> np.ndarray | None:
+        """取一个样本，按目标音高变速重采样，返回 48k 立体声。"""
+        midi_i = int(round(midi))
+        r = self.pick(midi_i, vel, rng)
+        if r is None:
+            return None
+        y = self._voice(r, midi, vel, dur, detune_cents, tail, gain, pan, rng)
+        if y is None:
+            return None
+        # 力度跨层交叉淡化：只有落在两层交界带里才多渲一层
+        pair = self._layer_pair(midi_i, vel)
+        if pair is not None:
+            ra, rb, w = pair
+            if ra["sample"] != r["sample"] or rb["sample"] != r["sample"]:
+                ya = self._voice(ra, midi, vel, dur, detune_cents, tail, gain, pan, None)
+                yb = self._voice(rb, midi, vel, dur, detune_cents, tail, gain, pan, None)
+                if ya is not None and yb is not None:
+                    n = min(ya.shape[0], yb.shape[0])
+                    a = float(1.0 - w)
+                    b = float(w)
+                    # 等功率：两段录音互不相关，线性相加会在 w=0.5 处掉 3 dB
+                    g = 1.0 / max(1e-6, float(np.sqrt(a * a + b * b)))
+                    y = (ya[:n] * np.float32(a) + yb[:n] * np.float32(b)) * np.float32(g)
+        # 单层/两层乐器：力度只改音量会显得"电子"——顺带把音色亮度也跟着力度走
+        if self.id not in NO_VEL_CURVE:
             try:
                 if self.info().get("vel_layers", 1) <= 2:
                     y = _tone_by_vel(y, vel)
             except Exception:
                 pass
-        amp *= _db_to_gain(r["volume"]) * gain * LIB_TRIM.get(self.id, 1.0)
-        pan = r["pan"] if pan is None else pan
-        if rng is not None and abs(pan) < 1e-6:
-            pan = float(rng.uniform(-0.08, 0.08))
-        l = float(np.sqrt((1.0 - pan) * 0.5)) * 1.414
-        rr = float(np.sqrt((1.0 + pan) * 0.5)) * 1.414
-        y[:, 0] *= amp * l
-        y[:, 1] *= amp * rr
         return y
 
     def info(self) -> dict:
