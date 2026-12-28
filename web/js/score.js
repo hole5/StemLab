@@ -9,6 +9,8 @@ let zoom = 1;
 let busy = false;
 let opts = { grid: '16', clef: 'auto', chords: true, sections: true };
 let lastErr = '';
+let curKind = '';
+let autofit = true;
 
 const LABEL = { flute: '长笛', sax: '萨克斯', erhu: '二胡', marimba: '马林巴',
   steeldrum: '钢鼓', piano: '钢琴', epiano: '电钢', rhodes: 'Rhodes',
@@ -127,24 +129,44 @@ async function load() {
     ].filter(Boolean).join(' · ');
     $('#scorePaper').innerHTML = svgText;
     applyZoom();
+    if (autofit) fitWidth();
     if (st) st.textContent = meta.elapsed != null ? `排谱 ${meta.elapsed}s` : '';
     lastErr = '';
   } catch (e) {
     lastErr = e.message;
+    const isDrum = curKind === 'drums';
+    const canParse = !isDrum && host.onRebuild;
     $('#scorePaper').innerHTML = `<div class="score-empty">
-      <b>还排不出乐谱</b>
+      <b>${isDrum ? '鼓组轨没有音高，排不出五线谱' : '还排不出乐谱'}</b>
       <p>${esc(e.message)}</p>
-      <p class="dim">${meta && meta.source === 'melody'
-        ? '这条轨只有从音频解析出的旋律，可以看；要改音请点「♪」音符编辑。'
-        : '音频轨要先在「♪ 音符编辑」里点一次「解析音符」。'}</p>
-      <button class="btn ghost small" id="scoreGoMidi">打开音符编辑去解析</button>
+      <p class="dim">${isDrum
+        ? '鼓是打击乐，音符只有"打哪个鼓"，没有高音低音。要看鼓点请打开「♪」音符编辑（鼓组不参与音高编辑）。'
+        : (canParse
+          ? (curKind === 'audio'
+            ? '音频要先读成音符：点下面的按钮，或去「♪ 音符编辑」点一次「解析音符」。'
+            : '这条轨是编曲生成的，工程里没存它的音符；点下面的按钮从它的音频反推出音符，再排谱。')
+          : '去「♪ 音符编辑」点一次「解析音符」，把这条轨的音频读成音符，乐谱就有内容了。')}</p>
+      ${canParse ? '<button class="btn ghost small" id="scoreGoMidi">从这条轨的音频解析音符并排谱</button>' : ''}
     </div>`;
-    $('#scoreGoMidi')?.addEventListener('click', () => {
-      const tid = trackId;
-      if (!tid) return;
-      if (host.onEditNote) host.onEditNote(tid);
-      else host.toast('先在混音台那条轨上点「♪」音符编辑', 'warn');
-    });
+    const go = $('#scoreGoMidi');
+    if (go) {
+      go.addEventListener('click', async () => {
+        go.disabled = true;
+        const old = go.textContent;
+        go.textContent = '解析中…（要看这条轨的音频，可能要几秒到几十秒）';
+        if (st) st.textContent = '解析中…';
+        try {
+          await host.onRebuild(trackId);
+          go.disabled = false;
+          go.textContent = old;
+          load();
+        } catch (err) {
+          go.disabled = false;
+          go.textContent = old;
+          if (host.toast) host.toast('解析失败：' + (err.message || err), 'err');
+        }
+      });
+    }
     if (st) st.textContent = '';
   } finally {
     busy = false;
@@ -193,8 +215,19 @@ function setZoom(z) {
   applyZoom();
 }
 
-function applyZoom() {
-  const paper = $('#scorePaper');
+/* 开谱时先按抽屉宽度自动缩放到能整行看完（窄屏不用横向拖） */
+function fitWidth() {
+  const box = $('#scoreScroll');
+  if (!box || !meta || !meta.width) return;
+  const avail = box.clientWidth - 26;
+  if (avail <= 240) return;
+  if (meta.width <= avail) { autofit = false; return; }
+  const z = Math.max(0.6, Math.floor((avail / meta.width) * 20) / 20);
+  if (z < 0.99) setZoom(z);
+  autofit = false;
+}
+
+function applyZoom() {  const paper = $('#scorePaper');
   const svg = paper.querySelector('svg');
   if (svg) {
     svg.setAttribute('width', Math.round(meta.width * zoom));
@@ -264,10 +297,12 @@ function esc(s) {
 }
 
 /* ------------------------------------------------------------------ 开合 */
-export function openScore(tid, o) {
+export function openScore(tid, o, kind) {
   host = o;
   trackId = tid;
+  curKind = kind || '';
   zoom = 1;
+  autofit = true;
   build().classList.add('open');
   load();
 }

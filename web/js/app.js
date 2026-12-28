@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, req } from './api.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, fmt } from './timeline.js';
 import { openMidi, initMidi } from './midi.js';
@@ -137,6 +137,21 @@ const scoreHost = {
   toast,
   onSeek: seek,
   onEditNote(tid) { openMidi(tid, midiHost); toast('已打开音符编辑：改完乐谱会跟着刷新', 'ok'); },
+  /* 没有音符源的轨（编曲生成的、音频轨）一键从它自己的音频反推音符，落成音符源后再排谱 */
+  async onRebuild(tid) {
+    const d = await req('/api/midi/rebuild', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trackId: tid }),
+    });
+    if (d && d.track) {
+      const i = S.tracks.findIndex((x) => x.id === tid);
+      if (i >= 0) Object.assign(S.tracks[i], d.track);
+    }
+    try { S = await api.state(); render(); } catch { /* 状态刷不到不影响排谱 */ }
+    toast(`已解析出 ${((d && d.midi && d.midi.notes) || []).length} 个音符，正在重排乐谱`, 'ok');
+    return d;
+  },
 };
 
 function renderMixer() {
@@ -173,7 +188,7 @@ function renderMixer() {
         <button class="msbtn m ${t.mute ? 'on' : ''}">M</button>
         <button class="msbtn s ${t.solo ? 'on' : ''}">S</button>
         ${t.kind === 'audio' ? '' : `<button class="msbtn n" title="音符编辑（MIDI）：逐音改音高/时值/力度，改完只重渲染受影响的小节">♪</button>`}
-        <button class="msbtn g" title="乐谱：把这条轨的音符排成五线谱（音频轨显示从音频解析出的旋律）">谱</button>
+        <button class="msbtn g" title="${t.kind === 'drums' ? '鼓组没有音高，排不了五线谱；鼓点请用 ♪ / 时间线看' : '乐谱：把这条轨的音符排成五线谱（音频轨显示从音频解析出的旋律）'}">谱</button>
         <span class="strip-db">${(20 * Math.log10(Math.max(0.001, t.gain))).toFixed(1)}</span>
       </div>`;
     el.querySelector('input').addEventListener('input', (e) => {
@@ -184,7 +199,7 @@ function renderMixer() {
     el.querySelector('.m').addEventListener('click', () => applyTrackPatch(t.id, { mute: !t.mute }));
     el.querySelector('.s').addEventListener('click', () => applyTrackPatch(t.id, { solo: !t.solo }));
     el.querySelector('.n')?.addEventListener('click', () => openMidi(t.id, midiHost));
-    el.querySelector('.g')?.addEventListener('click', () => openScore(t.id, scoreHost));
+    el.querySelector('.g')?.addEventListener('click', () => openScore(t.id, scoreHost, t.kind));
     box.appendChild(el);
   });
 }
