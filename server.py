@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import glob
 import io
 import json
 import os
@@ -30,6 +31,7 @@ from engine import midtrack as midtrack_mod  # noqa: E402
 from engine import mixauto as mixauto_mod  # noqa: E402
 from engine import performance as perf_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
+from engine import score as score_mod  # noqa: E402
 from engine import symbolic as symbolic_mod  # noqa: E402
 
 try:
@@ -303,6 +305,10 @@ class Api(BaseHTTPRequestHandler):
                 self._midi_get(q)
             elif p == "/api/midi/smf":
                 self._midi_smf(q)
+            elif p == "/api/score":
+                self._score(q)
+            elif p == "/api/score/musicxml":
+                self._score_xml(q)
             elif p == "/api/job":
                 self._job_status(q)
             elif p == "/favicon.ico":
@@ -1305,6 +1311,112 @@ class Api(BaseHTTPRequestHandler):
         disp = (f"attachment; filename=\"{ascii_name}\"; "
                 f"filename*=UTF-8''{quote(cn + '.mid')}")
         self._send(200, data, "audio/midi", {"Content-Disposition": disp})
+
+    # ------------------------------------------------------------ 乐谱
+    def _score_ctx(self, tid: str):
+        """乐谱素材从哪来：优先这条轨自己的音符源，其次它对音频做过的主旋律提取缓存。
+        分析缓存用来给小节/和弦/段落与速度，不在这里跑重量级提取。"""
+        state = project.load()
+        if not (tid or "").strip():
+            return None, "缺少 trackId", 400
+        tr = project.find(state, tid or "")
+        if not tr:
+            return None, "轨道不存在", 404
+        rec = midtrack_mod.load(tr["id"])
+        notes, src = [], ""
+        if rec and rec.get("notes"):
+            notes, src = rec["notes"], "midi"
+        else:
+            best = ""
+            for p in sorted(glob.glob(os.path.join(project.DATA, "analysis", f"mel_{tr['id']}_*.json"))):
+                if not best or ("musv2" in p and "musv2" not in best):
+                    best = p
+            if best:
+                try:
+                    with open(best, encoding="utf-8") as f:
+                        d = json.load(f)
+                    notes = [{"id": f"m{i:04d}", **n} for i, n in enumerate(d.get("notes") or [])
+                             if isinstance(n, dict)]
+                    src = "melody"
+                except Exception:
+                    notes = []
+        if not notes:
+            return None, ("这条轨还没有音符源：先点「解析音符」把它的音频读成音符，再来排乐谱"), 400
+        an = {}
+        cands = [tr["id"]] + [t["id"] for t in state.get("tracks") or []]
+        for cid in cands:
+            p = os.path.join(project.DATA, "analysis", f"{cid}.json")
+            if not os.path.isfile(p):
+                continue
+            try:
+                with open(p, encoding="utf-8") as f:
+                    got = json.load(f)
+            except Exception:
+                continue
+            if got.get("barSeconds"):
+                an = got
+                break
+        if not an.get("barSeconds"):
+            an["barSeconds"] = float((rec or {}).get("barSec") or 2.0)
+        if not an.get("key") and rec:
+            an["key"] = rec.get("key")
+            an["scale"] = rec.get("scale")
+        return (tr, notes, an, src, rec), None, 0
+
+    def _score(self, q):
+        tid = (q.get("trackId") or [""])[0]
+        ctx, err, code = self._score_ctx(tid)
+        if ctx is None:
+            self._err(err, code)
+            return
+        tr, notes, an, src, rec = ctx
+        grid = int(_fnum((q.get("grid") or ["16"])[0], 16, 4, 64))
+        grid = min((4, 8, 16, 32, 64), key=lambda g: abs(g - grid))
+        clef = (q.get("clef") or ["auto"])[0]
+        clef = clef if clef in ("treble", "bass") else "auto"
+        ch = (q.get("chords") or ["1"])[0] not in ("0", "false", "")
+        se = (q.get("sections") or ["1"])[0] not in ("0", "false", "")
+        theme = (q.get("theme") or ["dark"])[0]
+        try:
+            t0 = time.time()
+            res = score_mod.build(tr, notes, an, grid=grid, clef=clef,
+                                  chords=ch, sections=se, theme=theme)
+        except ValueError as e:
+            self._err(str(e), 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(f"排谱失败：{e}", 500)
+            return
+        meta = res["meta"]
+        meta.update({"source": src, "inst": (rec or {}).get("inst"),
+                     "editable": bool(rec and rec.get("notes")),
+                     "elapsed": round(time.time() - t0, 3)})
+        self._json({"ok": True, "track": tr, "meta": meta, "svg": res["svg"],
+                    "measures": res["measures"]})
+
+    def _score_xml(self, q):
+        tid = (q.get("trackId") or [""])[0]
+        ctx, err, code = self._score_ctx(tid)
+        if ctx is None:
+            self._err(err, code)
+            return
+        tr, notes, an, src, rec = ctx
+        grid = int(_fnum((q.get("grid") or ["16"])[0], 16, 4, 64))
+        try:
+            data = score_mod.musicxml(tr, notes, an, grid=grid).encode("utf-8")
+        except ValueError as e:
+            self._err(str(e), 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._err(f"导出 MusicXML 失败：{e}", 500)
+            return
+        cn = re.sub(r"[^\w\-]+", "_", str(tr.get("name") or "")).strip("_") or "stemlab"
+        ascii_name = (cn.encode("ascii", "ignore").decode() or "stemlab")[:40] + ".musicxml"
+        disp = (f"attachment; filename=\"{ascii_name}\"; "
+                f"filename*=UTF-8''{quote(cn + '.musicxml')}")
+        self._send(200, data, "application/vnd.recordare.musicxml+xml", {"Content-Disposition": disp})
 
     def _mix_auto(self, payload: dict):
         try:

@@ -1442,6 +1442,61 @@ def main():
           lay.get("ganjo", {}).get("vel_layers", 0) == 1
           and lay.get("ganjo", {}).get("round_robin", 1) >= 8, lay.get("ganjo"))
 
+    print("== 乐谱（五线谱 + MusicXML）==")
+    code, sc = jreq(f"/api/score?trackId={q(mid_tid)}")
+    meta_s = sc.get("meta") or {}
+    check("GET /api/score 排出乐谱（有 SVG + 小节 + 音符）",
+          code == 200 and (sc.get("svg") or "").count("<svg") == 1
+          and meta_s.get("bars", 0) >= 1 and meta_s.get("notes", 0) >= 1,
+          (code, meta_s.get("bars"), meta_s.get("notes")))
+    check("乐谱音符带可点击定位（data-t / nt-g）",
+          'class="nt-g"' in (sc.get("svg") or "") and 'data-t=' in (sc.get("svg") or ""),
+          len(sc.get("svg") or ""))
+    check("乐谱带调号/拍号/谱号与调性元数据",
+          meta_s.get("key") and meta_s.get("barSeconds") and meta_s.get("clef") in ("treble", "bass"),
+          (meta_s.get("key"), meta_s.get("clef")))
+    check("排谱耗时正常（< 3s）", float(meta_s.get("elapsed") or 99) < 3.0, meta_s.get("elapsed"))
+    code, sc8 = jreq(f"/api/score?trackId={q(mid_tid)}&grid=8")
+    check("grid=8 生效（吸附精度可调）", code == 200 and (sc8.get("meta") or {}).get("grid") == 8,
+          (sc8.get("meta") or {}).get("grid"))
+    code, scb = jreq(f"/api/score?trackId={q(mid_tid)}&clef=bass")
+    check("clef=bass 生效（换低音谱号重排）",
+          code == 200 and (scb.get("meta") or {}).get("clef") == "bass"
+          and scb.get("svg") != sc.get("svg"))
+    code, scn = jreq(f"/api/score?trackId={q(mid_tid)}&chords=0&sections=0")
+    check("关掉和弦/段落时谱面不再画和弦名",
+          code == 200 and 'class="chd"' not in (scn.get("svg") or ""),
+          (scn.get("svg") or "").count('class="chd"'))
+    code, sc_bad = jreq("/api/score?trackId=nope_score")
+    check("乐谱：不存在的轨返回 404", code == 404, code)
+    code, sc_none = jreq("/api/score")
+    check("乐谱：缺 trackId 返回 400", code == 400, code)
+    other_tid = next((x["id"] for x in trs if x["id"] != mid_tid), None)
+    if other_tid:
+        code, sc_other = jreq(f"/api/score?trackId={q(other_tid)}")
+        check("其它轨取乐谱不崩（有音符源给谱，没有给 400 + 提示）",
+              code in (200, 400), (code, sc_other.get("error") or sc_other.get("hint")))
+    code, raw_xml = req(f"/api/score/musicxml?trackId={q(mid_tid)}")
+    ok_xml = False
+    ctype = ""
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(raw_xml.decode("utf-8"))
+        ok_xml = root.tag.endswith("score-partwise")
+    except Exception:
+        ok_xml = False
+    try:
+        r0 = urllib.request.Request(BASE + f"/api/score/musicxml?trackId={q(mid_tid)}")
+        with urllib.request.urlopen(r0, timeout=60) as resp:
+            ctype = resp.headers.get("Content-Type") or ""
+    except Exception:
+        ctype = ""
+    check("MusicXML 导出可被 XML 解析（score-partwise）", code == 200 and ok_xml, (code, raw_xml[:80]))
+    check("MusicXML 响应头是 musicxml 类型", "musicxml" in ctype.lower(), ctype)
+    check("MusicXML 里有小节与音符节点",
+          raw_xml.count(b"<measure") >= 1 and raw_xml.count(b"<note>") >= 1,
+          (raw_xml.count(b"<measure"), raw_xml.count(b"<note>")))
+
     print("== 越权 / 目录穿越 ==")
     code, raw = req("/exports/..%2fproject.json")
     check("exports 目录穿越被挡", code == 404 or code == 403, code)

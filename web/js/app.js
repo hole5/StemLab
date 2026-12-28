@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, fmt } from './timeline.js';
 import { openMidi, initMidi } from './midi.js';
+import { openScore, initScore } from './score.js';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -118,6 +119,7 @@ function render(changedTracks = true) {
 const midiHost = {
   get dom() { return document; },
   toast,
+  onSeek: seek,
   onState(st, tid) {
     if (!st) return;
     // 音符编辑改的是同一个 wav 文件，峰值缓存与解码缓存都得丢掉才看得到新波形
@@ -127,6 +129,14 @@ const midiHost = {
     S = st;
     render();
   },
+};
+
+/* 乐谱面板的宿主回调：点谱上的音符 = 定位播放头；双击音符 = 去音符编辑改它 */
+const scoreHost = {
+  get dom() { return document; },
+  toast,
+  onSeek: seek,
+  onEditNote(tid) { openMidi(tid, midiHost); toast('已打开音符编辑：改完乐谱会跟着刷新', 'ok'); },
 };
 
 function renderMixer() {
@@ -163,6 +173,7 @@ function renderMixer() {
         <button class="msbtn m ${t.mute ? 'on' : ''}">M</button>
         <button class="msbtn s ${t.solo ? 'on' : ''}">S</button>
         ${t.kind === 'audio' ? '' : `<button class="msbtn n" title="音符编辑（MIDI）：逐音改音高/时值/力度，改完只重渲染受影响的小节">♪</button>`}
+        <button class="msbtn g" title="乐谱：把这条轨的音符排成五线谱（音频轨显示从音频解析出的旋律）">谱</button>
         <span class="strip-db">${(20 * Math.log10(Math.max(0.001, t.gain))).toFixed(1)}</span>
       </div>`;
     el.querySelector('input').addEventListener('input', (e) => {
@@ -173,6 +184,7 @@ function renderMixer() {
     el.querySelector('.m').addEventListener('click', () => applyTrackPatch(t.id, { mute: !t.mute }));
     el.querySelector('.s').addEventListener('click', () => applyTrackPatch(t.id, { solo: !t.solo }));
     el.querySelector('.n')?.addEventListener('click', () => openMidi(t.id, midiHost));
+    el.querySelector('.g')?.addEventListener('click', () => openScore(t.id, scoreHost));
     box.appendChild(el);
   });
 }
@@ -2666,6 +2678,7 @@ async function boot() {
   });
   bindUI();
   initMidi(midiHost);
+  initScore(scoreHost);
 
   // 先拿工程把轨道画出来：caps 首次要探 Demucs / torch，慢的时候界面不该空着等
   try {

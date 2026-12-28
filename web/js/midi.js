@@ -1,5 +1,6 @@
 /* 音符编辑（MIDI 级）：把一条器乐轨的音符画成钢琴卷帘，改完只重渲染受影响的小节。 */
 import { req } from './api.js';
+import { openScore, refreshScore } from './score.js';
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const LABEL = { flute: '长笛', sax: '萨克斯', erhu: '二胡', marimba: '马林巴',
@@ -48,6 +49,7 @@ function build() {
         <button class="mbtn" data-op="scalefit">调内吸附</button>
         <span class="midi-sep"></span>
         <button class="mbtn" data-op="play">试听</button>
+        <button class="mbtn" data-op="score" title="把这条轨的音符排成五线谱：点音定位、可导出 MusicXML / SVG">看乐谱</button>
         <button class="mbtn" data-op="smf" title="导出标准 MIDI 文件">导出 MIDI</button>
       </div>
       <button class="icon" id="midiClose" title="关闭">✕</button>
@@ -373,6 +375,7 @@ async function afterWrite(d) {
   if (d && d.render) setStatus(`重渲染 ${d.render.blocks} 小节 · ${d.render.elapsed}s`);
   syncHistory(d);
   draw();
+  refreshScore(trackId);
 }
 
 function setStatus(t) {
@@ -384,6 +387,12 @@ function setStatus(t) {
 async function onTool(op) {
   if (op === 'rebuild') return rebuild();
   if (op === 'undo' || op === 'redo') return historyStep(op);
+  if (op === 'score') {
+    if (!trackId) return;
+    openScore(trackId, { dom: host.dom, toast: host.toast, onSeek: host.onSeek,
+      onEditNote: host.onEditNote });
+    return;
+  }
   if (op === 'smf') {
     if (!rec) return host.toast('先解析音符', 'err');
     window.open('/api/midi/smf?trackId=' + encodeURIComponent(trackId), '_blank');

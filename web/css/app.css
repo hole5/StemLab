@@ -319,13 +319,13 @@ input.mini:hover::-webkit-slider-thumb { background: #fff; }
   border-top: 1px solid var(--line);
   transition: height 0.2s ease;
 }
-.mixer.open { height: 228px; }
+.mixer.open { height: 238px; }
 .mixer-head {
   height: 30px; display: flex; align-items: center; justify-content: space-between;
   padding: 0 12px; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase;
   color: var(--muted-2); font-weight: 600; border-bottom: 1px solid var(--line);
 }
-.strips { display: flex; gap: 9px; padding: 12px 12px 10px; overflow-x: auto; height: 197px; }
+.strips { display: flex; gap: 9px; padding: 12px 12px 12px; overflow-x: auto; height: 207px; box-sizing: border-box; }
 .strip {
   flex: 0 0 106px; width: 106px;
   background: linear-gradient(180deg, #14141c, #0f0f16);
@@ -1109,3 +1109,60 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 #mixAuto:disabled { opacity: 0.55; }
 
 .midi-tools .mbtn[disabled]{opacity:.35;cursor:default}
+
+/* ---------------------------------------------------------------- 乐谱 */
+.score-drawer {
+  position: fixed; left: 0; right: 0; bottom: 62px; height: 0; overflow: hidden;
+  z-index: 63; display: flex; flex-direction: column;
+  background: #0b0e13; border-top: 1px solid var(--line-strong);
+  box-shadow: 0 -18px 44px rgba(0, 0, 0, 0.6);
+  transition: height 0.18s ease;
+}
+.score-drawer.open { height: min(68vh, 640px); }
+.score-head {
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: #0f131a;
+}
+.score-title { display: flex; align-items: baseline; gap: 8px; min-width: 220px; }
+.score-title b { font-size: 12.5px; color: #e6edf7; font-weight: 600; }
+.score-sub { font-size: 10.5px; color: var(--fg-dim, #8b94a6); white-space: nowrap; }
+.score-tools { display: flex; align-items: center; gap: 6px; flex: 1; overflow-x: auto; }
+.sc-field {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px;
+  color: var(--fg-dim, #8b94a6); flex: none;
+}
+.sc-field select {
+  height: 26px; border-radius: 6px; background: #161c25; color: #cfd8e6;
+  border: 1px solid var(--line-strong); font-size: 11px; padding: 0 4px;
+}
+.score-tools .mbtn.on {
+  background: rgba(124, 92, 255, 0.2); border-color: rgba(124, 92, 255, 0.7); color: #fff;
+}
+.sc-zoom {
+  flex: none; min-width: 42px; text-align: center; font-size: 10.5px;
+  color: var(--fg-dim, #8b94a6); font-variant-numeric: tabular-nums;
+}
+.score-scroll {
+  flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 22px;
+  background:
+    radial-gradient(80% 60% at 50% 0%, rgba(124, 92, 255, 0.07), transparent 70%), #0b0e13;
+}
+.score-paper {
+  width: max-content; margin: 0 auto; border-radius: 10px;
+  background: #0d1117; border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); overflow: hidden;
+}
+.score-paper svg { display: block; }
+.score-paper .nt-g.active .nh { fill: #ffffff; }
+.score-paper .nt-g.active .st { stroke: #ffffff; }
+.score-empty { padding: 40px 48px; max-width: 520px; color: #cfd8e6; font-size: 12.5px; line-height: 1.7; }
+.score-empty b { display: block; font-size: 14px; margin-bottom: 8px; color: #fff; }
+.score-empty .dim { color: #8b94a6; }
+.score-foot {
+  display: flex; align-items: center; gap: 14px; padding: 0 12px; height: 30px;
+  border-top: 1px solid var(--line); background: #0f131a;
+}
+#scoreHint { font-size: 10.5px; color: var(--fg-dim, #8b94a6); }
+.score-status { margin-left: auto; font-size: 10.5px; color: var(--cyan); }
+.strip-foot .msbtn.g { font-size: 10px; }
+.strip-foot .msbtn.g:hover { border-color: rgba(159, 230, 192, 0.6); color: #9fe6c0; }
