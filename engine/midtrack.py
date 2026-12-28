@@ -27,6 +27,12 @@ _lock = threading.Lock()
 _CACHE: dict[str, dict] = {}
 _CACHE_KEEP = 2
 
+# 分块缓存也落盘：进程重启后不用把整轨再算一遍（这是"第一次拖动要等 8 s"的根因）。
+# 存 float16（-96 dBFS 量化噪声，听不出来），一条 250 s 的轨约 90 MB；只留最近 3 条轨。
+CACHE_DIR = os.path.join(project.DATA, "midi", "cache")
+CACHE_TRACKS = 3
+CACHE_TAG = "f16v1"
+
 
 def dir_path() -> str:
     d = os.path.join(project.DATA, "midi")
@@ -69,6 +75,85 @@ def remove(track_id: str) -> None:
             os.remove(p)
         except OSError:
             pass
+    _CACHE.pop(str(track_id or ""), None)
+    drop_disk(track_id)
+
+
+# ------------------------------------------------------------------ 撤销/重做
+_UNDO: dict[str, list] = {}
+_REDO: dict[str, list] = {}
+_UNDO_KEEP = 20
+
+
+def _clone(notes: list[dict]) -> list[dict]:
+    return [dict(n) for n in notes]
+
+
+def push_undo(rec: dict) -> None:
+    """任何会改音符的动作（拖动、算子、解析）在改之前先记一份快照。"""
+    tid = rec.get("trackId") or ""
+    st = _UNDO.setdefault(tid, [])
+    st.append(_clone(rec.get("notes") or []))
+    if len(st) > _UNDO_KEEP:
+        del st[0:len(st) - _UNDO_KEEP]
+    _REDO[tid] = []
+
+
+def can_undo(tid: str) -> bool:
+    return bool(_UNDO.get(str(tid or "")))
+
+
+def can_redo(tid: str) -> bool:
+    return bool(_REDO.get(str(tid or "")))
+
+
+def _diff_times(a: list[dict], b: list[dict]) -> list[float]:
+    """比较两份音符表，返回"有差异的音所在的时间点"给 render 做局部重渲染。"""
+    ma = {n.get("id"): n for n in a}
+    mb = {n.get("id"): n for n in b}
+    out = []
+    for k, n in mb.items():
+        o = ma.get(k)
+        if o is None or (abs(float(o.get("t0", 0)) - float(n.get("t0", 0))) > 1e-6
+                         or abs(float(o.get("t1", 0)) - float(n.get("t1", 0))) > 1e-6
+                         or abs(float(o.get("midi", 0)) - float(n.get("midi", 0))) > 1e-6
+                         or int(o.get("vel") or 0) != int(n.get("vel") or 0)
+                         or (o.get("art") or "") != (n.get("art") or "")):
+            out.append(float(n.get("t0") or 0.0))
+            out.append(float(n.get("t1") or 0.0))
+    for k, n in ma.items():
+        if k not in mb:
+            out.append(float(n.get("t0") or 0.0))
+            out.append(float(n.get("t1") or 0.0))
+    return out
+
+
+def undo(rec: dict) -> tuple[dict, list[float], str]:
+    tid = rec.get("trackId") or ""
+    st = _UNDO.get(tid) or []
+    if not st:
+        raise ValueError("没有可撤销的操作了")
+    prev = st.pop()
+    _REDO.setdefault(tid, []).append(_clone(rec.get("notes") or []))
+    dirty = _diff_times(rec.get("notes") or [], prev)
+    rec["notes"] = normalize_notes(prev)
+    _id_seen(rec["notes"])
+    save(rec)
+    return rec, dirty, f"撤销（剩 {len(st)} 步可退）"
+
+
+def redo(rec: dict) -> tuple[dict, list[float], str]:
+    tid = rec.get("trackId") or ""
+    st = _REDO.get(tid) or []
+    if not st:
+        raise ValueError("没有可重做的操作了")
+    nxt = st.pop()
+    _UNDO.setdefault(tid, []).append(_clone(rec.get("notes") or []))
+    dirty = _diff_times(rec.get("notes") or [], nxt)
+    rec["notes"] = normalize_notes(nxt)
+    _id_seen(rec["notes"])
+    save(rec)
+    return rec, dirty, f"重做（剩 {len(st)} 步可重做）"
 
 
 # ------------------------------------------------------------------ 音符工具
@@ -219,7 +304,126 @@ def _ensure_cache(rec: dict) -> dict:
         _CACHE.pop(next(iter(_CACHE)), None)
     c = {"sig": sig, "blocks": [None] * nb}
     _CACHE[tid] = c
+    # 先从磁盘缓存装满：签名一致就整块搬回来，省掉一次整轨重算
+    got = _disk_load(tid, sig, nb)
+    if got is not None:
+        c["blocks"] = got
+    else:
+        _disk_reset(tid, sig, nb)
     return c
+
+
+# ---------------------------------------------------------------- 磁盘块缓存
+def _safe(tid: str) -> str:
+    return "".join(ch for ch in str(tid or "") if ch.isalnum() or ch in "_-") or "x"
+
+
+def _cdir(tid: str) -> str:
+    return os.path.join(CACHE_DIR, _safe(tid))
+
+
+def _sig_list(sig: tuple) -> list:
+    return [list(x) if isinstance(x, tuple) else x for x in sig]
+
+
+def _disk_reset(tid: str, sig: tuple, nb: int) -> None:
+    d = _cdir(tid)
+    try:
+        if os.path.isdir(d):
+            for f in os.listdir(d):
+                os.remove(os.path.join(d, f))
+        os.makedirs(d, exist_ok=True)
+        meta = {"tag": CACHE_TAG, "sig": _sig_list(sig), "nb": int(nb),
+                "sr": int(SR), "blen": int(round((_blocks_geom_bare(sig) + TAIL) * SR))}
+        with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        _disk_prune(keep=tid)
+    except OSError:
+        pass
+
+
+def _blocks_geom_bare(sig: tuple) -> float:
+    return float(sig[0]) if sig else 2.0
+
+
+def _disk_meta(tid: str) -> dict | None:
+    p = os.path.join(_cdir(tid), "meta.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            m = json.load(f)
+        return m if m.get("tag") == CACHE_TAG else None
+    except (OSError, ValueError):
+        return None
+
+
+def _disk_load(tid: str, sig: tuple, nb: int) -> list | None:
+    m = _disk_meta(tid)
+    if not m or m.get("nb") != nb or m.get("sig") != _sig_list(sig):
+        return None
+    d = _cdir(tid)
+    blen = int(m.get("blen") or 0)
+    if blen <= 0:
+        return None
+    out = []
+    for j in range(nb):
+        p = os.path.join(d, f"b{j:04d}.f16")
+        try:
+            raw = np.fromfile(p, dtype=np.float16)
+        except OSError:
+            return None
+        if raw.size != blen * 2:
+            return None
+        out.append(raw.reshape(blen, 2).astype(np.float32))
+    try:
+        os.utime(d, None)   # 刷新 mtime，给 LRU 用
+    except OSError:
+        pass
+    return out
+
+
+def _disk_save(tid: str, j: int, blk: np.ndarray) -> None:
+    try:
+        d = _cdir(tid)
+        if not os.path.isdir(d):
+            return
+        arr = np.ascontiguousarray(blk, dtype=np.float16)
+        arr.tofile(os.path.join(d, f"b{j:04d}.f16"))
+    except OSError:
+        pass
+
+
+def _disk_prune(keep: str = "") -> None:
+    """只留最近 CACHE_TRACKS 条轨的块缓存（按目录 mtime），控制磁盘占用。"""
+    try:
+        if not os.path.isdir(CACHE_DIR):
+            return
+        dirs = [os.path.join(CACHE_DIR, x) for x in os.listdir(CACHE_DIR)]
+        dirs = [d for d in dirs if os.path.isdir(d)]
+        dirs.sort(key=lambda d: os.path.getmtime(d), reverse=True)
+        for d in dirs[CACHE_TRACKS:]:
+            if os.path.basename(d) == _safe(keep):
+                continue
+            for f in os.listdir(d):
+                try:
+                    os.remove(os.path.join(d, f))
+                except OSError:
+                    pass
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def drop_disk(tid: str) -> None:
+    d = _cdir(tid)
+    try:
+        for f in os.listdir(d):
+            os.remove(os.path.join(d, f))
+        os.rmdir(d)
+    except OSError:
+        pass
 
 
 def render(rec: dict, notes: list[dict] | None = None, dirty: list[float] | None = None,
@@ -255,6 +459,7 @@ def render(rec: dict, notes: list[dict] | None = None, dirty: list[float] | None
         if abs(g - 1.0) > 1e-4:
             blk = blk * np.float32(g)
         c["blocks"][j] = blk
+        _disk_save(rec["trackId"], j, blk)
         played += 1
     n_out = max(256, int(round(total * SR)))
     out = np.zeros((n_out, 2), dtype=np.float32)
@@ -295,6 +500,7 @@ def prewarm(rec: dict) -> bool:
                 if abs(g - 1.0) > 1e-4:
                     blk = blk * np.float32(g)
                 c["blocks"][j] = blk
+                _disk_save(rec["trackId"], j, blk)
         return True
     except Exception:
         return False
@@ -405,6 +611,8 @@ def create(track: dict, inst_id: str, notes: list[dict], *, kind: str, tag: str,
     else:
         rec["norm"] = round(min(8.0, max(0.05, 0.70 / peak)), 5)
     save(rec)
+    _UNDO[rec["trackId"]] = []
+    _REDO[rec["trackId"]] = []
     if write:
         write_track(rec)
     return rec
@@ -421,6 +629,10 @@ def op(rec: dict, spec: dict) -> tuple[dict, list[float], str]:
     """批量算符。返回 (rec, 影响时间范围, 说明)。"""
     notes = rec.get("notes") or []
     name = str(spec.get("op") or "").strip()
+    if name not in ("quantize", "humanize", "performance", "velcurve", "transpose",
+                    "scalefit", "legato", "thin", "dynamics"):
+        raise ValueError("未知算子：" + name)
+    push_undo(rec)
     beat = _num(rec.get("barSec"), 2.0, 0.4, 12.0) / 4.0
     before = _span(notes)
     msg = name
@@ -517,6 +729,7 @@ def op(rec: dict, spec: dict) -> tuple[dict, list[float], str]:
 def patch_notes(rec: dict, edits: list[dict], delete_ids: list[str] | None = None,
                 add: list[dict] | None = None) -> tuple[dict, list[float]]:
     """单音编辑：改已有音（按 id 匹配）、删几个、加几个。返回受影响时间。"""
+    push_undo(rec)
     notes = rec.get("notes") or []
     by_id = {n["id"]: n for n in notes}
     dirty = []

@@ -1107,3 +1107,5 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .strip-foot .msbtn.n.on { background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.5); color: var(--cyan); }
 #mixAuto { margin-left: auto; margin-right: 8px; font-size: 10px; letter-spacing: 0.04em; text-transform: none; color: var(--cyan); border-color: rgba(34, 211, 238, 0.35); }
 #mixAuto:disabled { opacity: 0.55; }
+
+.midi-tools .mbtn[disabled]{opacity:.35;cursor:default}

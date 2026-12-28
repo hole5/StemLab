@@ -353,6 +353,12 @@ class Api(BaseHTTPRequestHandler):
             elif p == "/api/midi/render":
                 with WRITE_LOCK:
                     self._midi_write(self._payload(), "render")
+            elif p == "/api/midi/undo":
+                with WRITE_LOCK:
+                    self._midi_write(self._payload(), "undo")
+            elif p == "/api/midi/redo":
+                with WRITE_LOCK:
+                    self._midi_write(self._payload(), "redo")
             elif p == "/api/mix/auto":
                 with WRITE_LOCK:
                     self._mix_auto(self._payload())
@@ -1175,7 +1181,9 @@ class Api(BaseHTTPRequestHandler):
             # 打开编辑器就在后台把分块渲染补齐：拖动时只改一两块，响应是几十毫秒级
             threading.Thread(target=midtrack_mod.prewarm, args=(rec,), daemon=True).start()
         self._json({"ok": True, "track": tr, "midi": rec, "inst": inst_info,
-                    "editable": rec is not None})
+                    "editable": rec is not None,
+                    "undo": midtrack_mod.can_undo(tr["id"]),
+                    "redo": midtrack_mod.can_redo(tr["id"])})
 
     def _midi_rebuild(self, payload: dict):
         """从这条轨自己的音频里解析出音符，当可编辑的"示意谱"。"""
@@ -1252,6 +1260,10 @@ class Api(BaseHTTPRequestHandler):
         try:
             if mode == "render":
                 dirty, msg = None, "整轨重渲染"
+            elif mode == "undo":
+                rec, dirty, msg = midtrack_mod.undo(rec)
+            elif mode == "redo":
+                rec, dirty, msg = midtrack_mod.redo(rec)
             elif mode == "edit":
                 rec, dirty = midtrack_mod.patch_notes(
                     rec, payload.get("notes") or [], payload.get("delete") or [],
@@ -1272,6 +1284,8 @@ class Api(BaseHTTPRequestHandler):
             self._err(f"重渲染失败：{e}", 500)
             return
         self._json({"ok": True, "midi": rec, "msg": msg, "state": project.load(),
+                    "undo": midtrack_mod.can_undo(tr["id"]),
+                    "redo": midtrack_mod.can_redo(tr["id"]),
                     "render": {"blocks": res["blocks"], "peak": round(res["peak"], 3),
                                "partial": bool(res.get("partial")),
                                "duration": round(res["duration"], 3),

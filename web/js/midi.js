@@ -34,6 +34,8 @@ function build() {
         <span class="midi-sub" id="midiSub"></span></div>
       <div class="midi-tools" id="midiTools">
         <button class="mbtn" data-op="rebuild" title="从这条轨的音频里解析出音符（示意谱）">解析音符</button>
+        <button class="mbtn" data-op="undo" id="midiUndo" disabled title="撤销上一步（Ctrl+Z）">撤销</button>
+        <button class="mbtn" data-op="redo" id="midiRedo" disabled title="重做（Ctrl+Shift+Z）">重做</button>
         <span class="midi-sep"></span>
         <button class="mbtn" data-op="performance" title="重音层级 + 乐句弧线 + 摇摆 + 气口">演奏化</button>
         <button class="mbtn" data-op="quantize">量化 1/16</button>
@@ -105,6 +107,7 @@ async function load(tid) {
     : '点「解析音符」把这条轨的音频读成可编辑的音符（鼓组轨不支持）';
   resize();
   draw();
+  syncHistory(d);
 }
 
 function syncPan() {
@@ -368,6 +371,7 @@ async function afterWrite(d) {
   }
   if (d && d.state && host.onState) host.onState(d.state, trackId);
   if (d && d.render) setStatus(`重渲染 ${d.render.blocks} 小节 · ${d.render.elapsed}s`);
+  syncHistory(d);
   draw();
 }
 
@@ -379,6 +383,7 @@ function setStatus(t) {
 /* ------------------------------------------------------------------ 工具条 */
 async function onTool(op) {
   if (op === 'rebuild') return rebuild();
+  if (op === 'undo' || op === 'redo') return historyStep(op);
   if (op === 'smf') {
     if (!rec) return host.toast('先解析音符', 'err');
     window.open('/api/midi/smf?trackId=' + encodeURIComponent(trackId), '_blank');
@@ -409,6 +414,26 @@ async function onTool(op) {
     host.toast(e.message, 'err');
     setStatus('');
   }
+}
+
+async function historyStep(kind) {
+  if (!rec) return host.toast('先解析音符', 'err');
+  setStatus(kind === 'undo' ? '撤销中…' : '重做中…');
+  try {
+    const d = await req('/api/midi/' + kind, post({ trackId }));
+    host.toast(d.msg || (kind === 'undo' ? '已撤销' : '已重做'), 'ok');
+    await afterWrite(d);
+  } catch (e) {
+    host.toast(e.message, 'err');
+    setStatus('');
+  }
+}
+
+function syncHistory(d) {
+  const u = document.getElementById('midiUndo');
+  const r = document.getElementById('midiRedo');
+  if (u) u.disabled = !(d && d.undo);
+  if (r) r.disabled = !(d && d.redo);
 }
 
 async function rebuild() {

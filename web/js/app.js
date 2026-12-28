@@ -162,7 +162,7 @@ function renderMixer() {
       <div class="strip-foot">
         <button class="msbtn m ${t.mute ? 'on' : ''}">M</button>
         <button class="msbtn s ${t.solo ? 'on' : ''}">S</button>
-        <button class="msbtn n" title="音符编辑（MIDI）：逐音改音高/时值/力度，改完只重渲染受影响的小节">♪</button>
+        ${t.kind === 'audio' ? '' : `<button class="msbtn n" title="音符编辑（MIDI）：逐音改音高/时值/力度，改完只重渲染受影响的小节">♪</button>`}
         <span class="strip-db">${(20 * Math.log10(Math.max(0.001, t.gain))).toFixed(1)}</span>
       </div>`;
     el.querySelector('input').addEventListener('input', (e) => {

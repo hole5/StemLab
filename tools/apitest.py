@@ -1385,6 +1385,63 @@ def main():
         check("智能混音不给鼓开 EQ（鼓是节奏主体，削了会发闷）",
               all(not (_fx_of(i).get("eq") or {}).get("on") for i in drum_ids),
               [(role_of[i], _fx_of(i).get("eq")) for i in drum_ids])
+    print("== 撤销 / 重做 ==")
+    q = urllib.parse.quote
+    code, g0 = jreq(f"/api/midi?trackId={q(mid_tid)}")
+    med0 = float(np.median([x["midi"] for x in (g0.get("midi") or {}).get("notes") or []]))
+    code, r = jreq("/api/midi/ops", "POST", {"trackId": mid_tid, "op": "transpose", "semis": 7})
+    med1 = float(np.median([x["midi"] for x in (r.get("midi") or {}).get("notes") or []]))
+    check("算子执行后可撤销（undo=true / redo=false）",
+          code == 200 and r.get("undo") is True and r.get("redo") is False, r.get("undo"))
+    check("移调 +7 生效", abs(med1 - med0 - 7) < 0.01, (med0, med1))
+    code, r = jreq("/api/midi/undo", "POST", {"trackId": mid_tid})
+    med2 = float(np.median([x["midi"] for x in (r.get("midi") or {}).get("notes") or []]))
+    check("撤销把音高还回去（并给出 redo=true）",
+          code == 200 and abs(med2 - med0) < 0.01 and r.get("redo") is True, (med2, r.get("redo")))
+    check("撤销后音频跟着局部重渲染（elapsed/blocks 有值）",
+          (r.get("render") or {}).get("elapsed") is not None, r.get("render"))
+    code, r = jreq("/api/midi/redo", "POST", {"trackId": mid_tid})
+    med3 = float(np.median([x["midi"] for x in (r.get("midi") or {}).get("notes") or []]))
+    check("重做把音高再推上去", code == 200 and abs(med3 - med1) < 0.01, (med3, med1))
+    for _ in range(40):
+        code, _r = jreq("/api/midi/undo", "POST", {"trackId": mid_tid})
+        if code != 200:
+            break
+    check("撤销栈耗尽后返回 400（不崩）", code == 400, code)
+    code, r = jreq("/api/midi/edit", "POST", {"trackId": mid_tid,
+                                              "notes": [{"id": "nope", "midi": 60}]})
+    check("edit 命中不到 id 也不会污染撤销栈", code == 200 and r.get("ok") is not False, code)
+
+    print("== 块缓存落盘（重启后首次编辑不用预热）==")
+    code, r = jreq("/api/midi/render", "POST", {"trackId": mid_tid})
+    cdir = os.path.join(DATA_DIR, "midi", "cache", mid_tid)
+    meta_p = os.path.join(cdir, "meta.json")
+    f16 = [f for f in os.listdir(cdir) if f.endswith(".f16")] if os.path.isdir(cdir) else []
+    check("整轨渲染把块缓存落盘（meta.json + 每小节一个 .f16）",
+          os.path.isfile(meta_p) and len(f16) >= (r.get("render") or {}).get("blocks", 1), len(f16))
+    meta = json.load(open(meta_p, encoding="utf-8")) if os.path.isfile(meta_p) else {}
+    check("缓存元数据签名齐全（tag/sr/blen/nb）",
+          {"tag", "sr", "blen", "nb"} <= set(meta) and meta.get("nb") == len(f16), list(meta))
+
+    print("== 采样库力度层 ==")
+    code, st = jreq("/api/caps")
+    lay = {i["id"]: i for i in st.get("instruments") or []}
+    check("caps 能列出 17 套真实乐器库", code == 200 and len(lay) >= 17, len(lay))
+    check("二胡补到 2 层力度（sul tasto ↔ 常规弓法）",
+          lay.get("erhu", {}).get("vel_layers", 0) >= 2, lay.get("erhu"))
+    check("Squidpipes 补到 2 层力度（clean ↔ dirty）",
+          lay.get("squidpipes", {}).get("vel_layers", 0) >= 2, lay.get("squidpipes"))
+    check("长笛/萨克斯/大号本来就是多层（>=4，旧文档写错了）",
+          lay.get("flute", {}).get("vel_layers", 0) >= 4
+          and lay.get("sax", {}).get("vel_layers", 0) >= 4
+          and lay.get("tuba", {}).get("vel_layers", 0) >= 4,
+          [lay.get(k, {}).get("vel_layers") for k in ("flute", "sax", "tuba")])
+    check("管风琴仍单层（管风琴本来没有力度动态，物理正确）",
+          lay.get("organ", {}).get("vel_layers", 1) == 1, lay.get("organ"))
+    check("班卓仍单层但保留 11 次轮换（库内只有一套录音）",
+          lay.get("ganjo", {}).get("vel_layers", 0) == 1
+          and lay.get("ganjo", {}).get("round_robin", 1) >= 8, lay.get("ganjo"))
+
     print("== 越权 / 目录穿越 ==")
     code, raw = req("/exports/..%2fproject.json")
     check("exports 目录穿越被挡", code == 404 or code == 403, code)

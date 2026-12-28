@@ -55,13 +55,13 @@ PRIMARY = {
     "flute": ("Ixox Flute.sfz",),
     # 第三批（配音 / 配乐常用）
     "sax": ("2-solo-poly.sfz",),
-    "erhu": ("02-erhu_long.sfz", "01-erhu_keyswitch.sfz"),
+    "erhu": ("00-erhu_dynamic.sfz", "02-erhu_long.sfz", "01-erhu_keyswitch.sfz"),
     "tuba": ("2-solo-poly.sfz",),
     "steeldrum": ("jSteelDrum.sfz", "jSteelDrum-noxfade.sfz"),
     # 第四批（不常见的小件乐器：拨弦 / 管乐）
     "cithara": ("02-cithara_barbarica_finger.sfz", "03-cithara_barbarica_nail.sfz"),
     "ganjo": ("ganjo.sfz",),
-    "squidpipes": ("01-squidpipes.sfz", "long_clean.sfz"),
+    "squidpipes": ("00-squidpipes_dynamic.sfz", "01-squidpipes.sfz", "long_clean.sfz"),
 }
 
 # 各库录制电平差异较大，这里给一个固定补偿，让编曲里各类乐器音量齐平（实测标定值）
