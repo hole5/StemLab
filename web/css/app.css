@@ -321,10 +321,27 @@ input.mini:hover::-webkit-slider-thumb { background: #fff; }
 }
 .mixer.open { height: 246px; }
 .mixer-head {
-  height: 30px; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 12px; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase;
+  height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 10px 0 12px; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase;
   color: var(--muted-2); font-weight: 600; border-bottom: 1px solid var(--line);
 }
+.mixer-title { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.mixer-name { letter-spacing: 0.14em; }
+.mixer-count { font-size: 9.5px; letter-spacing: 0.02em; color: var(--muted-3, #5c6272); text-transform: none; font-weight: 500; }
+.mixer-acts { display: flex; align-items: center; gap: 6px; }
+/* 「智能混音」是动作按钮，不能塞进 22px 的 .icon 方块里（四个字会被挤成竖排） */
+.mixer-auto {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  height: 22px; padding: 0 11px; border-radius: 999px; font-size: 10px; font-weight: 600;
+  letter-spacing: 0.02em; text-transform: none; color: #cfd2e2;
+  border: 1px solid rgba(34, 211, 238, 0.34); background: rgba(34, 211, 238, 0.07);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.mixer-auto svg { width: 11px; height: 11px; flex: 0 0 11px; color: var(--cyan); }
+.mixer-auto:hover { background: rgba(34, 211, 238, 0.15); border-color: rgba(34, 211, 238, 0.6); color: #fff; }
+.mixer-auto:active { transform: translateY(0.5px); }
+.mixer-auto:disabled { opacity: 0.5; }
+.mixer-head .icon { width: 22px; height: 22px; }
 .strips { display: flex; gap: 9px; padding: 12px 12px 12px; overflow-x: auto; height: 207px; box-sizing: border-box; }
 .strip {
   flex: 0 0 106px; width: 106px;
@@ -1105,8 +1122,7 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .midi-status { font-size: 10.5px; color: var(--cyan); min-width: 150px; text-align: right; }
 .strip-foot .msbtn.n { font-size: 10px; }
 .strip-foot .msbtn.n.on { background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.5); color: var(--cyan); }
-#mixAuto { margin-left: auto; margin-right: 8px; font-size: 10px; letter-spacing: 0.04em; text-transform: none; color: var(--cyan); border-color: rgba(34, 211, 238, 0.35); }
-#mixAuto:disabled { opacity: 0.55; }
+/* 智能混音入口样式在 .mixer-auto（混音台头部），旧的内联 .icon 版本已移除 */
 
 .midi-tools .mbtn[disabled]{opacity:.35;cursor:default}
 

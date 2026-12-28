@@ -101,9 +101,17 @@
 
 <section class="mixer" id="mixer">
   <div class="mixer-head">
-    <span>混音台</span>
-    <button class="icon" id="mixAuto" title="按角色配平 + 频段互补 + 空间 + 总线，一键把整体混干净">智能混音</button>
-    <button class="icon" id="mixerClose" title="收起">✕</button>
+    <div class="mixer-title">
+      <span class="mixer-name">混音台</span>
+      <span class="mixer-count" id="mixerCount"></span>
+    </div>
+    <div class="mixer-acts">
+      <button class="mixer-auto" id="mixAuto" title="先预演：按角色配平 + 频段互补 + 声像/混响 + 压缩，看清每轨再决定写回哪些">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6 9.5 6 14 7.5 9.5 9 8 13.4 6.5 9 2 7.5 6.5 6Z" fill="currentColor"/><path d="M12.6 10.6l.6 1.8 1.8.6-1.8.6-.6 1.8-.6-1.8-1.8-.6 1.8-.6Z" fill="currentColor" opacity=".6"/></svg>
+        智能混音
+      </button>
+      <button class="icon" id="mixerClose" title="收起混音台">✕</button>
+    </div>
   </div>
   <div class="strips" id="strips"></div>
 </section>

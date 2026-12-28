@@ -98,6 +98,32 @@ function playList() {
   }));
 }
 
+/* 波形自愈：任何路径只要把 peaks 清了（改音符、换文件、解码失败），下一次 render 就把它补回来，
+   否则时间线上会只剩一圈几乎看不见的虚线框，看起来像"音轨不显示了" */
+const peaksLoading = new Set();
+const peaksFailedAt = new Map();   // file -> 失败时间戳（15 秒内不重试，避免 render 循环里反复解码大文件）
+async function ensurePeaks(tracks = S.tracks) {
+  const now = Date.now();
+  const need = tracks.filter((t) => t.file && !timeline.peaks.has(t.file)
+    && !peaksLoading.has(t.file) && now - (peaksFailedAt.get(t.file) || 0) > 15000);
+  if (!need.length) return;
+  need.forEach((t) => peaksLoading.add(t.file));
+  let ok = 0;
+  await Promise.all(need.map(async (t) => {
+    try {
+      const buf = await engine.load(t.file);
+      timeline.setPeaks(t.file, AudioEngine.peaks(buf));
+      peaksFailedAt.delete(t.file);
+      ok++;
+    } catch {
+      peaksFailedAt.set(t.file, Date.now());
+    } finally {
+      peaksLoading.delete(t.file);
+    }
+  }));
+  if (ok) timeline.redrawAll();
+}
+
 function render(changedTracks = true) {
   $('#projName').value = S.name || '未命名工程';
   $('#trackCount').textContent = `${S.tracks.length} 轨`;
@@ -113,6 +139,8 @@ function render(changedTracks = true) {
     renderSepTrackOptions();
     renderAutoTrackOptions();
     renderAutoTimbreOptions();
+    // 新出来的轨（分轨/编曲/修音）或波形被清掉的轨，异步补峰值；画完再重绘一次
+    ensurePeaks();
   }
 }
 
@@ -123,12 +151,14 @@ const midiHost = {
   onSeek: seek,
   onState(st, tid) {
     if (!st) return;
-    // 音符编辑改的是同一个 wav 文件，峰值缓存与解码缓存都得丢掉才看得到新波形
-    S.tracks.forEach((t) => timeline.peaks.delete(t.file));
+    // 音符编辑改的是同一个 wav 文件：只丢这条轨的解码缓存与峰值，别把其它轨的波形一起清掉
     const tr = (st.tracks || []).find((t) => t.id === tid);
-    if (tr && engine.resolved) engine.resolved.delete(tr.file);
+    if (tr) {
+      if (engine.resolved) engine.resolved.delete(tr.file);
+      timeline.peaks.delete(tr.file);
+    }
     S = st;
-    render();
+    render();   // render 里的 ensurePeaks 会把这条轨的新波形补回来
   },
 };
 
@@ -164,6 +194,8 @@ const mixHost = {
 };
 
 function renderMixer() {
+  const cnt = $('#mixerCount');
+  if (cnt) cnt.textContent = `${S.tracks.length} 轨`;
   const sig = S.tracks.map((t) => `${t.id}:${t.name}:${t.color}`).join('|');
   if (sig === mixerSig) {
     S.tracks.forEach((t) => {
