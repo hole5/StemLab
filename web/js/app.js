@@ -1011,10 +1011,7 @@ async function runExport() {
     const tagTxt = !tagInfo ? '未写入' : (tagInfo.error && !tagInfo.written.length)
       ? `写入失败：${esc(tagInfo.error)}`
       : `已写入 ${tagInfo.written.join(' / ')}`;
-    const prov = (r.result && r.result.provenance) || {};
-    const provRow = prov.ok && prov.eid
-      ? `<div class="result-item"><span>来源凭证</span><em>单号 ${esc(prov.eid)} · <a href="/api/export/cert?eid=${encodeURIComponent(prov.eid)}" target="_blank">下载凭证 PDF</a></em></div>`
-      : (prov.error ? `<div class="result-item"><span>来源凭证</span><em>${esc(prov.error)}</em></div>` : '');
+    const provRow = (window.slProvRow || (() => ''))(r.result && r.result.provenance);
     box.innerHTML = `
       <div class="result-item"><span>WAV 24bit</span><a href="${r.url}" download>下载</a></div>
       ${r.mp3_url ? `<div class="result-item"><span>MP3 320k</span><a href="${r.mp3_url}" download>下载</a></div>` : ''}
@@ -1061,10 +1058,10 @@ async function runExportStems() {
     busy(false);
     const box = $('#expResult');
     box.classList.add('show');
-    const sprov = r.provenance || {};
+    const srow = (window.slProvRow || (() => ''))(r.provenance);
     box.innerHTML = `
       <div class="result-item"><span>已导出 ${r.files.length} 个分轨文件</span><code>${esc(r.dir)}</code></div>
-      ${sprov.ok && sprov.eid ? `<div class="result-item"><span>来源凭证</span><em>单号 ${esc(sprov.eid)} · <a href="/api/export/cert?eid=${encodeURIComponent(sprov.eid)}" target="_blank">下载凭证 PDF</a></em></div>` : ''}
+      ${srow}
       <button class="btn small" id="btnOpenDir">打开导出文件夹</button>`;
     $('#btnOpenDir').addEventListener('click', () => api.openFolder(r.dir).catch((e) => toast(e.message, 'err')));
     toast(`分轨导出完成 · ${r.files.length} 个文件`, 'ok');

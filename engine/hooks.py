@@ -1,6 +1,4 @@
-"""请求钩子（社区版）：没有账号、没有计费、没有后台，只有 50 首软锁。
-
-server.py 与商业版共用，靠替换这个文件切成社区版。
+"""请求钩子（社区版）：单机运行，没有账号与后台。
 """
 from __future__ import annotations
 
@@ -21,7 +19,7 @@ def wants_post(p: str) -> bool:
 
 
 def export_provenance(h, res: dict, payload: dict) -> None:
-    """社区版没有云端的签名与导出台账（那是商业能力），导出只写简单来源标签。"""
+    """导出后不做额外处理，只保留文件里已有的来源标签。"""
     return None
 
 
@@ -32,7 +30,7 @@ def open_block_msg(p: str) -> str:
 def extra_banner() -> list[str]:
     return []
 
-# 需要记「一首歌」的写接口（与商业版同一个集合）
+# 需要记「一首歌」的写接口
 GATED_PATHS = {"/api/separate", "/api/midi/edit", "/api/midi/ops", "/api/midi/rebuild",
                "/api/mix/auto", "/api/export", "/api/export_stems", "/api/fade_folder",
                "/api/ace/generate", "/api/arrange", "/api/melody", "/api/autoscore"}
@@ -118,3 +116,4 @@ def handle_post(h, p: str, q: dict, payload: dict) -> bool:
 
 def handle_patch(h, p: str, payload: dict) -> bool:
     return False
+
