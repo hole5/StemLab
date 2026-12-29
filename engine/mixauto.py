@@ -94,7 +94,7 @@ def auto_mix(opts: dict | None = None) -> dict:
 
     rows = []
     for tr in tracks:
-        p = os.path.join(project.TRACK_DIR, tr.get("file") or "")
+        p = os.path.join(project.tracks_dir(), tr.get("file") or "")
         if not os.path.isfile(p):
             continue
         try:

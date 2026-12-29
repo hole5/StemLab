@@ -33,6 +33,18 @@
 
   <div class="actions">
     <span class="badge">本机处理 · 音频不上传</span>
+    <span class="badge" id="slPlanBadge" title="当前套餐">社区版</span>
+    <span class="badge" id="slQuota" hidden></span>
+    <div class="sl-acct">
+      <button class="btn ghost" id="slAcctBtn" title="账号 / 套餐"><span class="lbl">账号</span></button>
+      <div class="sl-acct-menu" id="slAcctMenu" hidden>
+        <div class="who" id="slAcctWho">—</div>
+        <div class="sep"></div>
+        <button id="slAcctRedeem">兑换码 · 授权码</button>
+        <a href="/admin" id="slAcctAdmin" hidden>后台管理</a>
+        <button id="slAcctLogout" hidden>退出登录</button>
+      </div>
+    </div>
     <button class="btn ghost" id="btnNew" title="清空当前工程"><span class="lbl">新建</span></button>
     <button class="btn" id="btnImport">
       <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 16V4m0 0L7 9m5-5 5 5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
@@ -772,6 +784,8 @@
 
 <div class="toasts" id="toasts"></div>
 <input type="file" id="fileInput" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.aac" multiple hidden>
+<script type="module" src="/js/upgrade.js"></script>
+<script type="module" src="/js/account.js"></script>
 <script type="module" src="/js/app.js"></script>
 </body>
 </html>

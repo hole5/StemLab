@@ -20,6 +20,52 @@ PREVIEW_DIR = os.path.join(DATA, "_preview")
 BACKUP_DIR = os.path.join(DATA, "backups")
 STATE_PATH = os.path.join(DATA, "project.json")
 
+# ---------------------------------------------------------------- 多租户
+# SaaS 模式下每个用户/工作区有自己的数据根目录。ThreadingHTTPServer 每个请求
+# 独占一个线程，所以用 threading.local 保存「当前请求的数据根」即可；
+# 后台任务线程自己 set 一次。未设置时回落到上面的单机常量（local 模式行为不变）。
+_ctx = threading.local()
+
+
+def current_root() -> str:
+    return getattr(_ctx, "root", None) or DATA
+
+
+def set_root(root: str | None) -> None:
+    if root:
+        _ctx.root = os.path.abspath(root)
+    else:
+        _ctx.root = None
+
+
+def clear_root() -> None:
+    _ctx.root = None
+
+
+def data_dir() -> str:
+    r = current_root()
+    return r if r == DATA else r
+
+
+def tracks_dir() -> str:
+    return os.path.join(current_root(), "tracks")
+
+
+def exports_dir() -> str:
+    return os.path.join(current_root(), "exports")
+
+
+def previews_dir() -> str:
+    return os.path.join(current_root(), "_preview")
+
+
+def backups_dir() -> str:
+    return os.path.join(current_root(), "backups")
+
+
+def state_path() -> str:
+    return os.path.join(current_root(), "project.json")
+
 PALETTE = ["#7C5CFF", "#22D3EE", "#F472B6", "#34D399", "#FBBF24",
            "#60A5FA", "#A78BFA", "#FB7185", "#2DD4BF", "#F59E0B"]
 
@@ -32,27 +78,27 @@ def _empty() -> dict:
 
 
 def ensure_dirs() -> None:
-    for d in (DATA, TRACK_DIR, EXPORT_DIR, PREVIEW_DIR, BACKUP_DIR):
+    for d in (data_dir(), tracks_dir(), exports_dir(), previews_dir(), backups_dir()):
         os.makedirs(d, exist_ok=True)
 
 
 def snapshot(reason: str = "auto", keep: int = 12) -> str:
     """把当前 project.json 存档一份到 data\\backups，删除/重置前调用，最多留 keep 份。"""
     ensure_dirs()
-    if not os.path.isfile(STATE_PATH):
+    if not os.path.isfile(state_path()):
         return ""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     name = f"{stamp}-{reason}.json"
-    dst = os.path.join(BACKUP_DIR, name)
+    dst = os.path.join(backups_dir(), name)
     try:
-        shutil.copy2(STATE_PATH, dst)
+        shutil.copy2(state_path(), dst)
     except OSError:
         return ""
     try:
-        olds = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".json"))
+        olds = sorted(f for f in os.listdir(backups_dir()) if f.endswith(".json"))
         for f in olds[:-keep] if len(olds) > keep else []:
             try:
-                os.remove(os.path.join(BACKUP_DIR, f))
+                os.remove(os.path.join(backups_dir(), f))
             except OSError:
                 pass
     except OSError:
@@ -62,16 +108,16 @@ def snapshot(reason: str = "auto", keep: int = 12) -> str:
 
 def load() -> dict:
     ensure_dirs()
-    if not os.path.isfile(STATE_PATH):
+    if not os.path.isfile(state_path()):
         return _empty()
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
+        with open(state_path(), "r", encoding="utf-8") as f:
             st = json.load(f)
     except Exception as e:
         # 工程文件坏了别静默清零：先另存一份坏档，方便事后捞轨道，再起个空工程
         try:
-            bad = STATE_PATH + ".bad-" + time.strftime("%Y%m%d_%H%M%S")
-            shutil.copy2(STATE_PATH, bad)
+            bad = state_path() + ".bad-" + time.strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(state_path(), bad)
             sys.stderr.write(f"[project] 工程文件读取失败（{e}），已备份到 {bad}\n")
         except Exception:
             pass
@@ -94,10 +140,10 @@ def load() -> dict:
 
 def save(state: dict) -> None:
     ensure_dirs()
-    tmp = STATE_PATH + ".tmp"
+    tmp = state_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STATE_PATH)
+    os.replace(tmp, state_path())
 
 
 def new_id(prefix: str = "tr") -> str:
@@ -205,7 +251,7 @@ def delete_track(state: dict, track_id: str, delete_file: bool = True) -> bool:
         state["tracks"] = keep
         save(state)
     if delete_file:
-        p = os.path.join(TRACK_DIR, drop["file"])
+        p = os.path.join(tracks_dir(), drop["file"])
         if os.path.isfile(p):
             try:
                 os.remove(p)
@@ -224,7 +270,7 @@ def reset(state: dict) -> dict:
         if state.get("tracks"):
             snapshot("before-reset")
         for tr in state.get("tracks", []):
-            p = os.path.join(TRACK_DIR, tr["file"])
+            p = os.path.join(tracks_dir(), tr["file"])
             if os.path.isfile(p):
                 try:
                     os.remove(p)
@@ -232,10 +278,10 @@ def reset(state: dict) -> dict:
                     pass
         # 工程里已无引用的残留文件（中断的导出/旧测试留下的）也一并清掉
         try:
-            for f in os.listdir(TRACK_DIR):
+            for f in os.listdir(tracks_dir()):
                 if f.lower().endswith((".wav", ".mp3", ".flac")):
                     try:
-                        os.remove(os.path.join(TRACK_DIR, f))
+                        os.remove(os.path.join(tracks_dir(), f))
                     except OSError:
                         pass
         except OSError:

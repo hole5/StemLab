@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>后台管理 · StemLab</title>
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">SL</span><b>StemLab 后台</b></div>
+  <nav class="tabs">
+    <button data-tab="overview" class="on">概览</button>
+    <button data-tab="users">用户</button>
+    <button data-tab="jobs">任务</button>
+    <button data-tab="codes">兑换码</button>
+    <button data-tab="flags">功能开关</button>
+    <button data-tab="audit">审计</button>
+  </nav>
+  <div class="me"><span id="who">—</span><a href="/">回工作台</a></div>
+</header>
+
+<main>
+  <section id="tab-overview" class="pane on">
+    <div class="cards" id="statCards"></div>
+    <p class="hint">数据每 30 秒刷新；「GPU 分钟」是本周期所有用户 Demucs 消耗合计。</p>
+  </section>
+
+  <section id="tab-users" class="pane">
+    <div class="bar">
+      <input id="userQ" placeholder="搜邮箱 / uid">
+      <button id="userSearch" class="btn">搜索</button>
+      <span class="hint" id="userHint"></span>
+    </div>
+    <div class="table-wrap"><table id="userTable"></table></div>
+  </section>
+
+  <section id="tab-jobs" class="pane">
+    <div class="bar"><button id="jobReload" class="btn">刷新</button><span class="hint">卡住的任务可直接取消</span></div>
+    <div class="table-wrap"><table id="jobTable"></table></div>
+  </section>
+
+  <section id="tab-codes" class="pane">
+    <div class="bar">
+      <label>套餐 <select id="codePlan"><option value="pro">Pro</option><option value="studio">Studio</option></select></label>
+      <label>天数 <input id="codeDays" type="number" value="30" min="1" max="3650"></label>
+      <label>数量 <input id="codeCount" type="number" value="5" min="1" max="200"></label>
+      <label>每码次数 <input id="codeUses" type="number" value="1" min="1" max="100"></label>
+      <label>码过期(天) <input id="codeExp" type="number" value="0" min="0" max="3650"></label>
+      <button id="codeGen" class="btn primary">生成</button>
+    </div>
+    <div class="out" id="codeOut"></div>
+    <div class="table-wrap"><table id="codeTable"></table></div>
+  </section>
+
+  <section id="tab-flags" class="pane">
+    <p class="hint">关掉某个开关后，全站对应功能直接回 402（可用于临时关停高成本功能）。</p>
+    <div class="table-wrap"><table id="flagTable"></table></div>
+  </section>
+
+  <section id="tab-audit" class="pane">
+    <div class="bar"><button id="auditReload" class="btn">刷新</button></div>
+    <div class="table-wrap"><table id="auditTable"></table></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script src="/js/admin.js"></script>
+</body>
+</html>

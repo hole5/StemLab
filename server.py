@@ -33,6 +33,7 @@ from engine import performance as perf_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
 from engine import score as score_mod  # noqa: E402
 from engine import symbolic as symbolic_mod  # noqa: E402
+from engine import saas, entitlements  # noqa: E402  （SaaS：会话/计费/任务/后台）
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -43,7 +44,8 @@ except Exception:
 BASE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(BASE, "web")
 PORT = int(os.environ.get("STEMLAB_PORT", "8770"))
-HOST = "127.0.0.1"
+# SaaS 模式要能被反向代理/Tunnel 访问，必须监听 0.0.0.0（外面还有一层 HTTPS）
+HOST = os.environ.get("STEMLAB_HOST") or ("0.0.0.0" if saas.MODE_SAAS else "127.0.0.1")
 
 JOBS: dict[str, dict] = {}          # 后台任务（批量处理成品）进度
 JOBS_LOCK = threading.Lock()
@@ -151,9 +153,9 @@ class Api(BaseHTTPRequestHandler):
             sys.stderr.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
 
     def _origin_ok(self) -> bool:
-        """只允许本机页面调用：挡住别的网站对 localhost 的跨站写入与 DNS rebinding。"""
+        """只允许本站页面调用：挡住别的网站对服务的跨站写入与 DNS rebinding。"""
         host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-        if host not in ("127.0.0.1", "localhost", "[::1]", "::1"):
+        if not saas.public_host_ok(host):
             return False
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
@@ -165,7 +167,7 @@ class Api(BaseHTTPRequestHandler):
         if o.scheme not in ("http", "https"):
             return False
         oh = (o.hostname or "").lower()
-        return oh in ("127.0.0.1", "localhost", "::1")
+        return oh in ("127.0.0.1", "localhost", "::1") or saas.public_host_ok(oh)
 
     def _deny_foreign(self) -> bool:
         """写操作前的来源校验；不放行时已写好 403，调用方直接 return。"""
@@ -203,13 +205,19 @@ class Api(BaseHTTPRequestHandler):
         return self.rfile.read(n) if n else b""
 
     def _payload(self) -> dict:
+        if getattr(self, "_pl_cache", None) is not None:
+            return self._pl_cache
         raw = self._body()
         if not raw:
+            self._pl_cache = {}
             return {}
         try:
-            return json.loads(raw.decode("utf-8"))
+            self._pl_cache = json.loads(raw.decode("utf-8"))
         except Exception:
-            return {}
+            self._pl_cache = {}
+        if not isinstance(self._pl_cache, dict):
+            self._pl_cache = {}
+        return self._pl_cache
 
     def _serve_file(self, path: str):
         if not os.path.isfile(path):
@@ -252,13 +260,20 @@ class Api(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ GET
     def do_GET(self):
         host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-        if host not in ("127.0.0.1", "localhost", "[::1]", "::1"):
-            self._err("只允许用 127.0.0.1 或 localhost 访问", 403)
+        if not saas.public_host_ok(host):
+            self._err("这个域名没有绑定到本服务", 403)
             return
         u = urlparse(self.path)
         p = unquote(u.path)
         q = parse_qs(u.query)
+        self._pl_cache = None
+        if not saas.enter(self, p, "GET"):
+            return
         try:
+            if saas.handle_get(self, p, q):
+                return
+            if not saas.guard(self, p, None, q):
+                return
             if p in ("/", "/index.html"):
                 self._serve_file(os.path.join(WEB, "index.html"))
             elif p.startswith("/css/") or p.startswith("/js/") or p.startswith("/assets/"):
@@ -269,11 +284,11 @@ class Api(BaseHTTPRequestHandler):
                 self._serve_file(target)
             elif p == "/audio" and "f" in q:
                 name = os.path.basename(q["f"][0])
-                self._serve_file(os.path.join(project.TRACK_DIR, name))
+                self._serve_file(os.path.join(project.tracks_dir(), name))
             elif p.startswith("/preview/"):
                 # 成品处理的试听文件，放在 data\_preview，不污染 data\exports
                 name = os.path.basename(p)
-                self._serve_file(os.path.join(project.PREVIEW_DIR, name))
+                self._serve_file(os.path.join(project.previews_dir(), name))
             elif p.startswith("/exports/"):
                 # 允许 exports 下一层子目录（分轨目录 / _preview 试听），但不许穿越
                 rel = unquote(p[len("/exports/"):]).replace("\\", "/")
@@ -281,7 +296,7 @@ class Api(BaseHTTPRequestHandler):
                 if not parts:
                     self._err("文件不存在", 404)
                 else:
-                    self._serve_file(os.path.join(project.EXPORT_DIR, *parts))
+                    self._serve_file(os.path.join(project.exports_dir(), *parts))
             elif p == "/api/state":
                 self._json({"ok": True, "state": project.load()})
             elif p == "/api/tag":
@@ -318,6 +333,8 @@ class Api(BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()
             self._err("服务端异常", 500)
+        finally:
+            saas.leave()
 
     # ------------------------------------------------------------ POST
     def do_POST(self):
@@ -326,7 +343,22 @@ class Api(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = unquote(u.path)
         q = parse_qs(u.query)
+        self._pl_cache = None
+        if not saas.enter(self, p, "POST"):
+            return
         try:
+            if p in saas.GATED_PATHS:
+                if not saas.guard(self, p, self._payload(), q):
+                    return
+            if (p.startswith("/api/jobs") or p.startswith("/api/admin/")
+                    or p.startswith("/auth/")
+                    or p in ("/api/redeem", "/api/license")):
+                if saas.handle_post(self, p, q, self._payload()):
+                    return
+            if p == "/api/open" and saas.MODE_SAAS:
+                self._json({"ok": False, "error": "云版不支持打开服务器上的文件夹",
+                            "code": "forbidden"}, 403)
+                return
             if p == "/api/tracks":
                 with WRITE_LOCK:
                     self._import_track(q)
@@ -405,13 +437,21 @@ class Api(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc()
             self._err(f"处理失败：{e}", 500)
+        finally:
+            saas.leave()
 
     def do_PATCH(self):
         if self._deny_foreign():
             return
         u = urlparse(self.path)
         p = unquote(u.path)
+        self._pl_cache = None
+        if not saas.enter(self, p, "PATCH"):
+            return
         try:
+            if p.startswith("/api/admin/"):
+                if saas.handle_patch(self, p, self._payload()):
+                    return
             if p == "/api/project":
                 with WRITE_LOCK:
                     self._patch_project(self._payload())
@@ -423,12 +463,17 @@ class Api(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc()
             self._err(f"处理失败：{e}", 500)
+        finally:
+            saas.leave()
 
     def do_DELETE(self):
         if self._deny_foreign():
             return
         u = urlparse(self.path)
         p = unquote(u.path)
+        self._pl_cache = None
+        if not saas.enter(self, p, "DELETE"):
+            return
         try:
             if p.startswith("/api/tracks/"):
                 with WRITE_LOCK:
@@ -442,6 +487,8 @@ class Api(BaseHTTPRequestHandler):
                 self._err("未知接口", 404)
         except Exception as e:
             self._err(f"处理失败：{e}", 500)
+        finally:
+            saas.leave()
 
     # ------------------------------------------------------------ 业务
     def _import_track(self, q: dict):
@@ -488,7 +535,7 @@ class Api(BaseHTTPRequestHandler):
             x = audio_io.resample_linear(x, sr, audio_io.PROJECT_SR)
         state = project.load()
         fname = f"{project.new_id('tk')}.wav"
-        path = os.path.join(project.TRACK_DIR, fname)
+        path = os.path.join(project.tracks_dir(), fname)
         audio_io.write_wav(path, x, audio_io.PROJECT_SR, 24)
         if meta["tags"] or meta["cover"]:
             try:
@@ -559,7 +606,7 @@ class Api(BaseHTTPRequestHandler):
         if not tr:
             self._err("轨道不存在", 404)
             return
-        path = os.path.join(project.TRACK_DIR, tr["file"])
+        path = os.path.join(project.tracks_dir(), tr["file"])
         x, sr = audio_io.read_wav_file(path)
         t0 = time.time()
 
@@ -567,7 +614,7 @@ class Api(BaseHTTPRequestHandler):
         used_engine = "dsp"
         warn = None
         if engine == "demucs":
-            out_dir = os.path.join(project.DATA, "demucs_tmp")
+            out_dir = os.path.join(project.data_dir(), "demucs_tmp")
             result = dsp.separate_demucs(path, out_dir, sr)
             if result:
                 used_engine = "demucs"
@@ -585,7 +632,7 @@ class Api(BaseHTTPRequestHandler):
                 continue
             y = result[key]
             fname = f"{project.new_id('sp')}_{key}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, sr, 24)
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), y, sr, 24)
             created.append(project.add_track(
                 state, name=f"{tr['name']} · {labels[key]}", file=fname,
                 duration=audio_io.duration_of(y, sr), kind=f"stem:{key}",
@@ -634,7 +681,7 @@ class Api(BaseHTTPRequestHandler):
         created = []
         for name, y in res["tracks"].items():
             fname = f"{project.new_id('ar')}_{name}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), y, audio_io.PROJECT_SR, 24)
             created.append(project.add_track(
                 state, name=f"编曲 · {names[name]}", file=fname,
                 duration=audio_io.duration_of(y, audio_io.PROJECT_SR),
@@ -653,7 +700,7 @@ class Api(BaseHTTPRequestHandler):
             self._err("轨道不存在或文件缺失", 404)
             return
         t0 = time.time()
-        cache_dir = os.path.join(project.DATA, "analysis")
+        cache_dir = os.path.join(project.data_dir(), "analysis")
         os.makedirs(cache_dir, exist_ok=True)
         cache = os.path.join(cache_dir, f"{tr['id']}.json")
         force = bool(payload.get("force"))
@@ -751,7 +798,7 @@ class Api(BaseHTTPRequestHandler):
         made = []
         for k, buf in stems.items():
             fname = f"{project.new_id('as')}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), buf, audio_io.PROJECT_SR, 24)
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), buf, audio_io.PROJECT_SR, 24)
             if k == "mix":
                 nm = f"智能配乐 · {tr['name'][:18]}"
                 col = "#C084FC"
@@ -770,15 +817,15 @@ class Api(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ 主旋律配器
     def _vocal_stem(self, tr: dict, x: np.ndarray, sr: int):
         """Demucs 人声轨（按音轨缓存），拿不到就返回 None。旋律从人声里提比从混音里提准得多。"""
-        cache = os.path.join(project.DATA, "cache", f"voc_{tr['id']}.npy")
+        cache = os.path.join(project.data_dir(), "cache", f"voc_{tr['id']}.npy")
         if os.path.isfile(cache):
             try:
                 return np.load(cache).astype(np.float32)
             except Exception:
                 pass
-        out_dir = os.path.join(project.DATA, "cache", "demucs")
+        out_dir = os.path.join(project.data_dir(), "cache", "demucs")
         os.makedirs(out_dir, exist_ok=True)
-        path = os.path.join(project.TRACK_DIR, tr["file"])
+        path = os.path.join(project.tracks_dir(), tr["file"])
         try:
             stems = dsp.separate_demucs(path, out_dir, sr)
         except Exception as e:
@@ -841,7 +888,7 @@ class Api(BaseHTTPRequestHandler):
         an = payload.get("analysis") if isinstance(payload.get("analysis"), dict) else None
         if not an or not an.get("beatTimes"):
             an = None
-            cache = os.path.join(project.DATA, "analysis", f"{tr['id']}.json")
+            cache = os.path.join(project.data_dir(), "analysis", f"{tr['id']}.json")
             if os.path.isfile(cache):
                 try:
                     with open(cache, encoding="utf-8") as f:
@@ -860,7 +907,7 @@ class Api(BaseHTTPRequestHandler):
         musical = True if musical is None else bool(musical)
         sig = (f"{tr['id']}_{'voc' if src_label.startswith('Demucs') else 'mix'}_"
                f"{round(simplify, 2)}_{'mus' if musical else 'raw'}v2")
-        note_cache = os.path.join(project.DATA, "analysis", f"mel_{sig}.json")
+        note_cache = os.path.join(project.data_dir(), "analysis", f"mel_{sig}.json")
         notes = None
         key_name = scale_name = None
         raw_count = 0
@@ -1004,7 +1051,7 @@ class Api(BaseHTTPRequestHandler):
             if steps == 0 and anchor is None:
                 anchor = float(np.median([n["midi"] for n in vnotes])) + sh
             fname = f"{project.new_id('ml')}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, audio_io.PROJECT_SR, 24)
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), y, audio_io.PROJECT_SR, 24)
             label = arranger.TIMBRE_LABEL.get(iid, iid)
             nm = (f"主旋律·{label}" if steps == 0 else f"和声·{vlabel}·{label}") + f" · {tr['name'][:10]}"
             trn = project.add_track(
@@ -1070,7 +1117,7 @@ class Api(BaseHTTPRequestHandler):
             if y2 is None:
                 return 0
             fname = f"{project.new_id('ml')}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y2,
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), y2,
                                audio_io.PROJECT_SR, 24)
             lb = arranger.TIMBRE_LABEL.get(ci2, ci2)
             trn = project.add_track(
@@ -1205,7 +1252,7 @@ class Api(BaseHTTPRequestHandler):
             return
         mono = x.mean(1) if x.ndim > 1 else np.asarray(x, dtype=np.float32)
         an = None
-        cache = os.path.join(project.DATA, "analysis", f"{tr['id']}.json")
+        cache = os.path.join(project.data_dir(), "analysis", f"{tr['id']}.json")
         if os.path.isfile(cache):
             try:
                 with open(cache, encoding="utf-8") as f:
@@ -1328,7 +1375,7 @@ class Api(BaseHTTPRequestHandler):
             notes, src = rec["notes"], "midi"
         else:
             best = ""
-            for p in sorted(glob.glob(os.path.join(project.DATA, "analysis", f"mel_{tr['id']}_*.json"))):
+            for p in sorted(glob.glob(os.path.join(project.data_dir(), "analysis", f"mel_{tr['id']}_*.json"))):
                 if not best or ("musv2" in p and "musv2" not in best):
                     best = p
             if best:
@@ -1345,7 +1392,7 @@ class Api(BaseHTTPRequestHandler):
         an = {}
         cands = [tr["id"]] + [t["id"] for t in state.get("tracks") or []]
         for cid in cands:
-            p = os.path.join(project.DATA, "analysis", f"{cid}.json")
+            p = os.path.join(project.data_dir(), "analysis", f"{cid}.json")
             if not os.path.isfile(p):
                 continue
             try:
@@ -1437,7 +1484,7 @@ class Api(BaseHTTPRequestHandler):
         tr = project.find(state, track_id or "")
         if not tr:
             return None, None, None
-        path = os.path.join(project.TRACK_DIR, tr["file"])
+        path = os.path.join(project.tracks_dir(), tr["file"])
         if not os.path.isfile(path):
             return None, None, None
         x, sr = audio_io.read_wav_file(path)
@@ -1497,7 +1544,7 @@ class Api(BaseHTTPRequestHandler):
             self._err("修音结果异常（含 NaN），已放弃写入", 500)
             return
         fname = f"{project.new_id('tn')}.wav"
-        audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), y, sr, 24)
+        audio_io.write_wav(os.path.join(project.tracks_dir(), fname), y, sr, 24)
         state = project.load()
         new = project.add_track(
             state, name=f"{tr['name']} · 修音", file=fname,
@@ -1546,7 +1593,7 @@ class Api(BaseHTTPRequestHandler):
         created = []
         for i, h in enumerate(outs):
             fname = f"{project.new_id('hm')}.wav"
-            audio_io.write_wav(os.path.join(project.TRACK_DIR, fname), h["audio"], sr, 24)
+            audio_io.write_wav(os.path.join(project.tracks_dir(), fname), h["audio"], sr, 24)
             t = project.add_track(
                 state, name=f"{tr['name']} · 和声{h['name']}", file=fname,
                 duration=audio_io.duration_of(h["audio"], sr),
@@ -1567,7 +1614,7 @@ class Api(BaseHTTPRequestHandler):
         for tr in state["tracks"]:
             o = overrides.get(tr["id"], {})
             out.append({
-                "path": os.path.join(project.TRACK_DIR, tr["file"]),
+                "path": os.path.join(project.tracks_dir(), tr["file"]),
                 "duration": tr.get("duration", 0.0),
                 "start": _fnum(o.get("start", tr.get("start", 0.0)), 0.0, 0.0, 3600.0),
                 "gain": _fnum(o.get("gain", tr.get("gain", 1.0)), 1.0, 0.0, 4.0),
@@ -1593,7 +1640,7 @@ class Api(BaseHTTPRequestHandler):
         if master != master:
             master = 1.0
         master = max(0.0, min(2.0, master))
-        res = mixer.export_mix(tracks, project.EXPORT_DIR, name, fmt, master,
+        res = mixer.export_mix(tracks, project.exports_dir(), name, fmt, master,
                                payload.get("masterFx"), payload.get("end"),
                                payload.get("loud"), payload.get("trim"))
         # 导出即带资料：把「文件资料」面板里当前填的标题/艺术家/封面写进文件
@@ -1618,7 +1665,7 @@ class Api(BaseHTTPRequestHandler):
                     tag_info["written"].append(os.path.basename(p))
                 elif not tag_info["error"]:
                     tag_info["error"] = r.get("error")
-        self._json({"ok": True, "result": res, "dir": project.EXPORT_DIR, "tag": tag_info,
+        self._json({"ok": True, "result": res, "dir": project.exports_dir(), "tag": tag_info,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
 
@@ -1634,7 +1681,7 @@ class Api(BaseHTTPRequestHandler):
         master = _fnum(payload.get("masterGain", 1.0), 1.0, 0.0, 2.0)
         t0 = time.time()
         mix = mixer.build_mix(tracks, master_gain=master, master_fx=payload.get("masterFx"))
-        out_dir = project.PREVIEW_DIR
+        out_dir = project.previews_dir()
         os.makedirs(out_dir, exist_ok=True)
         # 原声：只过母带，不做结尾/响度/裁剪
         src = audio_io.PROJECT_SR
@@ -1719,7 +1766,7 @@ class Api(BaseHTTPRequestHandler):
         after = release_mod.analyze(out, sr)
         base = os.path.splitext(os.path.basename(path))[0]
         safe = "".join(c for c in f"{base}{suffix}" if c not in r'\/:*?"<>|').strip() or "faded"
-        out_dir = out_dir or project.EXPORT_DIR
+        out_dir = out_dir or project.exports_dir()
         os.makedirs(out_dir, exist_ok=True)
         wav_path = os.path.join(out_dir, f"{safe}.wav")
         audio_io.write_wav(wav_path, out, sr, 24)
@@ -1839,7 +1886,7 @@ class Api(BaseHTTPRequestHandler):
         master = max(0.0, min(2.0, master))
         any_solo = any(t["solo"] for t in tracks)
         stamp = time.strftime("%m%d_%H%M%S")
-        out_dir = os.path.join(project.EXPORT_DIR, f"stems_{stamp}")
+        out_dir = os.path.join(project.exports_dir(), f"stems_{stamp}")
         os.makedirs(out_dir, exist_ok=True)
         written = []
         state = project.load()
@@ -1861,8 +1908,8 @@ class Api(BaseHTTPRequestHandler):
         self._json({"ok": True, "dir": out_dir, "files": written})
 
     def _open_folder(self, payload: dict):
-        target = os.path.normpath(payload.get("path") or project.EXPORT_DIR)
-        root = os.path.normpath(project.DATA)
+        target = os.path.normpath(payload.get("path") or project.exports_dir())
+        root = os.path.normpath(project.data_dir())
         try:
             inside = os.path.commonpath([target, root]) == root
         except ValueError:
@@ -1891,7 +1938,7 @@ class Api(BaseHTTPRequestHandler):
             if tid:
                 tr = project.find(project.load(), tid)
                 if tr:
-                    p = os.path.join(project.TRACK_DIR, tr["file"])
+                    p = os.path.join(project.tracks_dir(), tr["file"])
         if not p:
             return None
         return os.path.normpath(os.path.abspath(p))
@@ -1922,12 +1969,12 @@ class Api(BaseHTTPRequestHandler):
         truncated = False
         if src == "project":
             for tr in project.load()["tracks"]:
-                p = os.path.join(project.TRACK_DIR, tr["file"])
+                p = os.path.join(project.tracks_dir(), tr["file"])
                 files.append(p)
                 names[p] = tr["name"]
                 ids[p] = tr["id"]
         else:
-            d = os.path.normpath(os.path.abspath((q.get("dir") or [""])[0].strip() or project.DATA))
+            d = os.path.normpath(os.path.abspath((q.get("dir") or [""])[0].strip() or project.data_dir()))
             rec = (q.get("recursive") or ["1"])[0] not in ("0", "false", "")
             sc = tags.scan(d, recursive=rec)
             if not sc.get("ok"):
@@ -2053,7 +2100,7 @@ class Api(BaseHTTPRequestHandler):
 
         src = st["files"][0]
         fname = f"{project.new_id('ai')}.wav"
-        dst = os.path.join(project.TRACK_DIR, fname)
+        dst = os.path.join(project.tracks_dir(), fname)
         try:
             ace.fetch_audio(src, dst)
             x, sr = audio_io.read_wav_file(dst)
@@ -2082,12 +2129,12 @@ def gc_orphan_audio(min_age: float = 3600.0) -> int:
         used = {t.get("file") for t in state.get("tracks", [])}
         now = time.time()
         n = 0
-        for f in os.listdir(project.TRACK_DIR):
+        for f in os.listdir(project.tracks_dir()):
             if not f.lower().endswith((".wav", ".mp3", ".flac")):
                 continue
             if f in used:
                 continue
-            p = os.path.join(project.TRACK_DIR, f)
+            p = os.path.join(project.tracks_dir(), f)
             try:
                 if now - os.path.getmtime(p) < min_age:
                     continue
@@ -2100,22 +2147,36 @@ def gc_orphan_audio(min_age: float = 3600.0) -> int:
         return 0
 
 
+def db_root_hint() -> str:
+    try:
+        from engine import db as _db
+        return _db.root_dir()
+    except Exception:
+        return ""
+
+
 def main():
     project.ensure_dirs()
+    if saas.MODE_SAAS:
+        saas.bootstrap()
     n_orphan = gc_orphan_audio()
     srv = ThreadingHTTPServer((HOST, PORT), Api)
     srv.daemon_threads = True
     url = f"http://{HOST}:{PORT}/"
     print("=" * 58)
-    print("  StemLab · 本地多轨编曲工作台")
+    print("  StemLab · 多轨编曲工作台" + ("（云版 saas）" if saas.MODE_SAAS else "（本机 local）"))
     print(f"  地址: {url}")
     print(f"  工程目录: {BASE}")
+    if saas.MODE_SAAS:
+        print(f"  SaaS 数据根: {db_root_hint()}")
+        print(f"  公网域名: {os.environ.get('STEMLAB_PUBLIC_URL') or '（未设置 STEMLAB_PUBLIC_URL）'}")
     if n_orphan:
         print(f"  已清理 {n_orphan} 个无主音频文件（data\\tracks 里工程没引用的旧文件）")
     print(f"  分轨引擎: DSP（本机）{' + Demucs' if dsp.demucs_available() else ''}")
-    print("  关闭本窗口即停止服务")
+    print("  关闭本窗口即停止服务" if not saas.MODE_SAAS else "  Ctrl+C 停止服务")
     print("=" * 58)
-    threading.Timer(0.9, lambda: None if os.environ.get("STEMLAB_NO_BROWSER") else webbrowser.open(url)).start()
+    if not saas.MODE_SAAS:
+        threading.Timer(0.9, lambda: None if os.environ.get("STEMLAB_NO_BROWSER") else webbrowser.open(url)).start()
 
     def _warm():
         # 后台先把乐器 sfz 解析一遍：10 个库首次解析要几秒，别让第一个页面白等

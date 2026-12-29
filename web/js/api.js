@@ -4,13 +4,26 @@ export async function req(url, opts) {
     res = await fetch(url, opts);
   } catch (e) {
     // 服务没在跑 / 端口被占 / 中途被关：浏览器只会抛 "Failed to fetch"，对用户没有信息量
-    throw new Error('连不上本地服务（不是工程坏了）：确认 D:\\StemLab 的服务还在跑，双击 start.bat 重新启动后刷新页面');
+    throw new Error('连不上服务（不是工程坏了）：确认服务还在跑；云版请确认域名可访问后刷新页面');
+  }
+  if (res.status === 401) {
+    // 会话过期/没登录：云版直接去登录页；社区版本机不会被拦
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+    throw new Error('请先登录（正在跳转登录页）');
   }
   let data = null;
   try {
     data = await res.json();
   } catch {
     throw new Error(`服务无响应 (${res.status})`);
+  }
+  if (res.status === 402 || data.code === 'upgrade_required'
+      || data.code === 'license_required' || data.code === 'quota_exceeded') {
+    // 付费墙/额度：交给统一升级卡，不抛普通错误
+    if (window.SLUpgrade) window.SLUpgrade.show(data);
+    const e = new Error(data.error || data.msg || '需要升级套餐');
+    e.upgrade = data;
+    throw e;
   }
   if (!res.ok || data.ok === false) throw new Error(data.error || `请求失败 ${res.status}`);
   return data;
@@ -25,6 +38,15 @@ const json = (obj) => ({
 export const api = {
   state: () => req('/api/state').then((d) => d.state),
   caps: () => req('/api/caps'),
+  me: () => req('/api/me'),
+  upgradePlans: () => req('/api/billing/plans'),
+  redeem: (code) => req('/api/redeem', json({ code })),
+  license: (code) => req('/api/license', json({ code })),
+  logout: () => req('/auth/logout', { method: 'POST' }),
+  submitJob: (payload) => req('/api/jobs', json(payload)),
+  getJob: (id) => req('/api/jobs/' + encodeURIComponent(id)),
+  listJobs: () => req('/api/jobs'),
+  cancelJob: (id) => req('/api/jobs/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
   upload: (name, blob) =>
     req('/api/tracks?name=' + encodeURIComponent(name), {
       method: 'POST',

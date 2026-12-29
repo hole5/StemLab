@@ -29,13 +29,14 @@ _CACHE_KEEP = 2
 
 # 分块缓存也落盘：进程重启后不用把整轨再算一遍（这是"第一次拖动要等 8 s"的根因）。
 # 存 float16（-96 dBFS 量化噪声，听不出来），一条 250 s 的轨约 90 MB；只留最近 3 条轨。
-CACHE_DIR = os.path.join(project.DATA, "midi", "cache")
+def cache_dir() -> str:
+    return os.path.join(project.data_dir(), "midi", "cache")
 CACHE_TRACKS = 3
 CACHE_TAG = "f16v1"
 
 
 def dir_path() -> str:
-    d = os.path.join(project.DATA, "midi")
+    d = os.path.join(project.data_dir(), "midi")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -319,7 +320,7 @@ def _safe(tid: str) -> str:
 
 
 def _cdir(tid: str) -> str:
-    return os.path.join(CACHE_DIR, _safe(tid))
+    return os.path.join(cache_dir(), _safe(tid))
 
 
 def _sig_list(sig: tuple) -> list:
@@ -395,9 +396,9 @@ def _disk_save(tid: str, j: int, blk: np.ndarray) -> None:
 def _disk_prune(keep: str = "") -> None:
     """只留最近 CACHE_TRACKS 条轨的块缓存（按目录 mtime），控制磁盘占用。"""
     try:
-        if not os.path.isdir(CACHE_DIR):
+        if not os.path.isdir(cache_dir()):
             return
-        dirs = [os.path.join(CACHE_DIR, x) for x in os.listdir(CACHE_DIR)]
+        dirs = [os.path.join(cache_dir(), x) for x in os.listdir(cache_dir())]
         dirs = [d for d in dirs if os.path.isdir(d)]
         dirs.sort(key=lambda d: os.path.getmtime(d), reverse=True)
         for d in dirs[CACHE_TRACKS:]:
@@ -509,7 +510,7 @@ def prewarm(rec: dict) -> bool:
 def write_track(rec: dict, notes: list[dict] | None = None,
                 dirty: list[float] | None = None, force: bool = False) -> dict:
     res = render(rec, notes=notes, dirty=dirty, force=force)
-    p = os.path.join(project.TRACK_DIR, rec["file"])
+    p = os.path.join(project.tracks_dir(), rec["file"])
     sr = SR
     blocks = _CACHE.get(rec["trackId"], {}).get("blocks") or []
     complete = bool(blocks) and all(b is not None for b in blocks)
