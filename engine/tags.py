@@ -461,6 +461,49 @@ def _clean(v: str | None) -> str:
     return (v or "").strip()
 
 
+def write_text_frame(path: str, desc: str, text: str) -> dict:
+    """往 MP3 / WAV / AIFF 写一个自定义 TXXX 文本帧（供导出留痕用）。"""
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "文件不存在"}
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".mp3", ".wav", ".aiff", ".aif"):
+        return {"ok": False, "error": "该格式不支持自定义帧"}
+    try:
+        _mutagen()
+        from mutagen.id3 import TXXX
+
+        f, tag, container = _id3_tag_for(path)
+        tag.delall("TXXX:" + desc)
+        tag.add(TXXX(encoding=3, desc=desc, text=[text]))
+        if container:
+            f.save()
+        else:
+            f.tags = tag
+            f.save(v2_version=4)
+        return {"ok": True, "field": "TXXX:" + desc}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def read_text_frame(path: str, desc: str) -> str:
+    """读出刚才写的自定义帧（验签工具 / 页面展示用）。"""
+    try:
+        _mutagen()
+        from mutagen import File as MFile
+
+        f = MFile(path)
+        tag = getattr(f, "tags", None)
+        if tag is None:
+            return ""
+        frame = tag.get("TXXX:" + desc)
+        if frame is None:
+            return ""
+        txt = getattr(frame, "text", None)
+        return str(txt[0]) if txt else ""
+    except Exception:
+        return ""
+
+
 def stamp(path: str, tool: str = "StemLab", ver: str = "1.0") -> dict:
     """导出留痕：往文件里写一个「用哪个工具导出」的软标识（不可听、不影响音质）。
 

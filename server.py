@@ -1670,6 +1670,9 @@ class Api(BaseHTTPRequestHandler):
                 r = tags.stamp(p)
                 stamped.append({"file": os.path.basename(p), **r})
         res["stamp"] = stamped
+        prov = hooks.export_provenance(self, res, payload)
+        if prov:
+            res["provenance"] = prov
         self._json({"ok": True, "result": res, "dir": project.exports_dir(), "tag": tag_info,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
@@ -1913,7 +1916,8 @@ class Api(BaseHTTPRequestHandler):
         if not written:
             self._err("没有可导出的轨道（全部静音或文件缺失）")
             return
-        self._json({"ok": True, "dir": out_dir, "files": written})
+        prov = hooks.export_provenance(self, {"files": written}, payload)
+        self._json({"ok": True, "dir": out_dir, "files": written, "provenance": prov})
 
     def _open_folder(self, payload: dict):
         target = os.path.normpath(payload.get("path") or project.exports_dir())

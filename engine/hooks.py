@@ -20,6 +20,11 @@ def wants_post(p: str) -> bool:
     return p == "/api/license"
 
 
+def export_provenance(h, res: dict, payload: dict) -> None:
+    """社区版没有云端的签名与导出台账（那是商业能力），导出只写简单来源标签。"""
+    return None
+
+
 def open_block_msg(p: str) -> str:
     return ""
 
