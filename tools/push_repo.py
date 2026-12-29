@@ -106,14 +106,22 @@ def main() -> int:
     ap.add_argument("--exclude", default="")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--token", default="")
+    ap.add_argument("--include-models", action="store_true")
+    ap.add_argument("--max-mb", type=float, default=6.0)
     a = ap.parse_args()
     if a.token:
         globals()["TOKEN"] = a.token.strip()
 
     excludes = list(DEFAULT_EXCLUDE)
+    if a.include_models:
+        excludes = [x for x in excludes if x != "models/"]
     if a.exclude:
         excludes += [x.strip() for x in a.exclude.split(",") if x.strip()]
     files = list_files(a.root, excludes)
+    big = [f for f in files if os.path.getsize(os.path.join(a.root, f.replace("/", os.sep))) > a.max_mb * 1048576]
+    if big:
+        print("跳过 %d 个超过 %.0f MB 的文件：%s" % (len(big), a.max_mb, ", ".join(big[:5])))
+        files = [f for f in files if f not in big]
     total = sum(os.path.getsize(os.path.join(a.root, f)) for f in files)
     print("待推 %d 个文件，%.1f MB" % (len(files), total / 1048576))
     if a.dry:
@@ -135,8 +143,13 @@ def main() -> int:
         p = os.path.join(a.root, f.replace("/", os.sep))
         with open(p, "rb") as fh:
             raw = fh.read()
-        blob = api("repos/%s/git/blobs" % a.repo, "POST",
-                   {"content": base64.b64encode(raw).decode(), "encoding": "base64"})
+        try:
+            blob = api("repos/%s/git/blobs" % a.repo, "POST",
+                       {"content": base64.b64encode(raw).decode(), "encoding": "base64"})
+        except RuntimeError as e:
+            print("失败文件：%s（%d bytes），token 长度 %d，前缀 %s" % (
+                f, len(raw), len(token()), token()[:8]))
+            raise
         entries.append({"path": f, "mode": "100644", "type": "blob", "sha": blob["sha"]})
         if i % 20 == 0 or i == len(files):
             print("  blob %d/%d" % (i, len(files)))

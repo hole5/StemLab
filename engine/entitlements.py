@@ -182,7 +182,12 @@ def feature_zh(feature: str) -> str:
 
 # ---------------------------------------------------------------- 社区版软锁
 _lic_lock = threading.Lock()
-LICENSE_SECRET = b"stemlab-community-2026-soft-lock"   # 软锁：防君子不防小人
+# 授权码用 RSA 签名：仓库里只有公钥，私钥只在作者机器上（%USERPROFILE%\.stemlab\license_key.json）
+LICENSE_N = 913764531962831445033346151094919612549133692065885562025903053444034076032847004794550232208866651597020386304208866105620728573127502654800710746015549904771173268585521535134725398305294678398627831742055945332270198355853669906659477202431872040162865773186890120211677723307294230263074549359284177965034935738409745919591563774818903320273817618337864249947783490789066795675755280388667770358219987095578510304429634719768884223345388512469369361934635129
+LICENSE_E = 65537
+LICENSE_PREFIX = "SL2"
+LICENSE_KEY_PATH = os.environ.get("STEMLAB_LICENSE_KEY") or os.path.join(
+    os.path.expanduser("~"), ".stemlab", "license_key.json")
 
 
 def _lic_path() -> str:
@@ -260,26 +265,41 @@ def community_consume(feature: str, key: str | None = None) -> dict:
     return community_state()
 
 
+def _license_payload(plan: str, days: int) -> dict:
+    return {"plan": plan, "exp": int(time.time() + days * 86400), "n": uuid.uuid4().hex[:8]}
+
+
+def _digest(raw: bytes) -> int:
+    return int.from_bytes(hashlib.sha256(raw).digest(), "big")
+
+
 def sign_license(plan: str, days: int) -> str:
-    """生成授权码（作者自己用 tools/make_license.py 调）。"""
-    payload = {"plan": plan, "exp": int(time.time() + days * 86400), "n": uuid.uuid4().hex[:8]}
+    """签发授权码。需要本机私钥（作者专用），仓库里的代码只有公钥、签不出来。"""
+    if not os.path.isfile(LICENSE_KEY_PATH):
+        raise RuntimeError("找不到签名私钥 %s；先用 tools/license_keygen.py 生成（不要提交到仓库）"
+                           % LICENSE_KEY_PATH)
+    with open(LICENSE_KEY_PATH, "r", encoding="utf-8") as f:
+        key = json.load(f)
+    n, d = int(key["n"]), int(key["d"])
+    payload = _license_payload(plan, days)
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-    sig = hmac.new(LICENSE_SECRET, raw, hashlib.sha256).hexdigest()[:32]
-    return "SL1.%s.%s" % (base64.urlsafe_b64encode(raw).decode().rstrip("="), sig)
+    sig = pow(_digest(raw), d, n)
+    return "%s.%s.%x" % (LICENSE_PREFIX,
+                         base64.urlsafe_b64encode(raw).decode().rstrip("="), sig)
 
 
 def apply_license(code: str) -> dict:
     code = (code or "").strip()
     parts = code.split(".")
-    if len(parts) != 3 or parts[0] != "SL1":
-        return {"ok": False, "msg": "授权码格式不对（应形如 SL1.xxxx.yyyy）"}
+    if len(parts) != 3 or parts[0] != LICENSE_PREFIX:
+        return {"ok": False, "msg": "授权码格式不对（应形如 SL2.xxxx.yyyy，注意别用旧版 SL1 码）"}
     try:
         raw = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
         payload = json.loads(raw.decode())
+        sig = int(parts[2], 16)
     except Exception:
         return {"ok": False, "msg": "授权码解析失败"}
-    want = hmac.new(LICENSE_SECRET, raw, hashlib.sha256).hexdigest()[:32]
-    if not hmac.compare_digest(want, parts[2]):
+    if pow(sig, LICENSE_E, LICENSE_N) != _digest(raw):
         return {"ok": False, "msg": "授权码无效（签名不匹配）"}
     if payload.get("plan") not in ("pro", "studio"):
         return {"ok": False, "msg": "授权码套餐无效"}
