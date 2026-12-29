@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".mp4", ".ogg", ".aiff", ".aif", ".aac", ".opus"}
 
@@ -458,6 +459,51 @@ def read_cover_raw(path: str) -> tuple[bytes, str] | None:
 
 def _clean(v: str | None) -> str:
     return (v or "").strip()
+
+
+def stamp(path: str, tool: str = "StemLab", ver: str = "1.0") -> dict:
+    """导出留痕：往文件里写一个「用哪个工具导出」的软标识（不可听、不影响音质）。
+
+    - MP3 / WAV / AIFF：ID3 的 TXXX(desc="StemLab")，Mp3tag / foobar / 平台后台能看到
+    - FLAC / OGG：VORBIS 的 STEMLAB 字段
+    - M4A：©too（编码工具）字段
+    不写任何隐藏水印、不碰音频数据；失败不影响导出结果。
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "文件不存在"}
+    text = f"{tool} {ver} · 导出于 {time.strftime('%Y-%m-%d %H:%M')}"
+    try:
+        _mutagen()
+        if ext in (".mp3", ".wav", ".aiff", ".aif"):
+            from mutagen.id3 import TXXX
+
+            f, tag, container = _id3_tag_for(path)
+            tag.delall("TXXX:StemLab")
+            tag.add(TXXX(encoding=3, desc=tool, text=[text]))
+            if container:
+                f.save()
+            else:
+                f.tags = tag
+                f.save(v2_version=4)
+            return {"ok": True, "field": "TXXX:" + tool, "text": text}
+        if ext in (".flac", ".ogg", ".oga"):
+            from mutagen import File as MFile
+
+            f = MFile(path)
+            f["STEMLAB"] = text
+            f.save()
+            return {"ok": True, "field": "STEMLAB", "text": text}
+        if ext in (".m4a", ".mp4"):
+            from mutagen.mp4 import MP4
+
+            f = MP4(path)
+            f["©too"] = [text]
+            f.save()
+            return {"ok": True, "field": "©too", "text": text}
+    except Exception as e:  # 留痕失败不能影响导出
+        return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": "该格式暂不支持留痕"}
 
 
 def write(path: str, tags: dict[str, str], cover: bytes | None = None,

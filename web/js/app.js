@@ -979,6 +979,7 @@ function exportPayload() {
     loud: loudPayload(),
     trim: trimPayload(),
     tag: tagPayloadForExport(),
+    stamp: $('#expStamp') ? $('#expStamp').checked : true,
     tracks: S.tracks.map((t) => ({
       id: t.id, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, start: t.start, fx: t.fx,
     })),

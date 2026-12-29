@@ -1661,6 +1661,15 @@ class Api(BaseHTTPRequestHandler):
                     tag_info["written"].append(os.path.basename(p))
                 elif not tag_info["error"]:
                     tag_info["error"] = r.get("error")
+        # 导出留痕：写「用哪个工具导出」的软标识（不可听、不动音频；平台/标签工具可查）
+        stamped = []
+        if payload.get("stamp") is not False:
+            for p in [res.get("wav"), res.get("mp3")]:
+                if not p:
+                    continue
+                r = tags.stamp(p)
+                stamped.append({"file": os.path.basename(p), **r})
+        res["stamp"] = stamped
         self._json({"ok": True, "result": res, "dir": project.exports_dir(), "tag": tag_info,
                     "url": "/exports/" + os.path.basename(res["wav"]),
                     "mp3_url": ("/exports/" + os.path.basename(res["mp3"])) if res.get("mp3") else None})
@@ -1885,6 +1894,7 @@ class Api(BaseHTTPRequestHandler):
         out_dir = os.path.join(project.exports_dir(), f"stems_{stamp}")
         os.makedirs(out_dir, exist_ok=True)
         written = []
+        do_stamp = payload.get("stamp") is not False
         state = project.load()
         mfx = payload.get("masterFx") or state.get("master_fx")
         for i, t in enumerate(tracks, 1):
@@ -1897,6 +1907,8 @@ class Api(BaseHTTPRequestHandler):
             safe = "".join(c for c in t["name"] if c not in r'\/:*?"<>|').strip()[:40] or f"track{i}"
             p = os.path.join(out_dir, f"{i:02d}_{safe}.wav")
             audio_io.write_wav(p, y, audio_io.PROJECT_SR, 24)
+            if do_stamp:
+                tags.stamp(p)
             written.append(p)
         if not written:
             self._err("没有可导出的轨道（全部静音或文件缺失）")
