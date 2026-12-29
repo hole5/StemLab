@@ -16,6 +16,10 @@ def default_host() -> str:
     return "127.0.0.1"
 
 
+def wants_post(p: str) -> bool:
+    return p == "/api/license"
+
+
 def open_block_msg(p: str) -> str:
     return ""
 

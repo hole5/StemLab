@@ -350,7 +350,7 @@ class Api(BaseHTTPRequestHandler):
             if p in hooks.GATED_PATHS:
                 if not hooks.guard(self, p, self._payload(), q):
                     return
-            if hooks.handle_post(self, p, q, self._payload()):
+            if hooks.wants_post(p) and hooks.handle_post(self, p, q, self._payload()):
                 return
             _block = hooks.open_block_msg(p)
             if _block:
