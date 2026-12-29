@@ -33,7 +33,7 @@ from engine import performance as perf_mod  # noqa: E402
 from engine import release as release_mod  # noqa: E402
 from engine import score as score_mod  # noqa: E402
 from engine import symbolic as symbolic_mod  # noqa: E402
-from engine import saas, entitlements  # noqa: E402  （SaaS：会话/计费/任务/后台）
+from engine import hooks  # noqa: E402
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -44,8 +44,8 @@ except Exception:
 BASE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(BASE, "web")
 PORT = int(os.environ.get("STEMLAB_PORT", "8770"))
-# SaaS 模式要能被反向代理/Tunnel 访问，必须监听 0.0.0.0（外面还有一层 HTTPS）
-HOST = os.environ.get("STEMLAB_HOST") or ("0.0.0.0" if saas.MODE_SAAS else "127.0.0.1")
+# 监听地址由 hooks 决定：默认只服务本机，放到反向代理后面时才对外监听
+HOST = os.environ.get("STEMLAB_HOST") or hooks.default_host()
 
 JOBS: dict[str, dict] = {}          # 后台任务（批量处理成品）进度
 JOBS_LOCK = threading.Lock()
@@ -155,7 +155,7 @@ class Api(BaseHTTPRequestHandler):
     def _origin_ok(self) -> bool:
         """只允许本站页面调用：挡住别的网站对服务的跨站写入与 DNS rebinding。"""
         host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-        if not saas.public_host_ok(host):
+        if not hooks.public_host_ok(host):
             return False
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
@@ -167,7 +167,7 @@ class Api(BaseHTTPRequestHandler):
         if o.scheme not in ("http", "https"):
             return False
         oh = (o.hostname or "").lower()
-        return oh in ("127.0.0.1", "localhost", "::1") or saas.public_host_ok(oh)
+        return oh in ("127.0.0.1", "localhost", "::1") or hooks.public_host_ok(oh)
 
     def _deny_foreign(self) -> bool:
         """写操作前的来源校验；不放行时已写好 403，调用方直接 return。"""
@@ -260,19 +260,19 @@ class Api(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ GET
     def do_GET(self):
         host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-        if not saas.public_host_ok(host):
+        if not hooks.public_host_ok(host):
             self._err("这个域名没有绑定到本服务", 403)
             return
         u = urlparse(self.path)
         p = unquote(u.path)
         q = parse_qs(u.query)
         self._pl_cache = None
-        if not saas.enter(self, p, "GET"):
+        if not hooks.enter(self, p, "GET"):
             return
         try:
-            if saas.handle_get(self, p, q):
+            if hooks.handle_get(self, p, q):
                 return
-            if not saas.guard(self, p, None, q):
+            if not hooks.guard(self, p, None, q):
                 return
             if p in ("/", "/index.html"):
                 self._serve_file(os.path.join(WEB, "index.html"))
@@ -334,7 +334,7 @@ class Api(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._err("服务端异常", 500)
         finally:
-            saas.leave()
+            hooks.leave()
 
     # ------------------------------------------------------------ POST
     def do_POST(self):
@@ -344,20 +344,17 @@ class Api(BaseHTTPRequestHandler):
         p = unquote(u.path)
         q = parse_qs(u.query)
         self._pl_cache = None
-        if not saas.enter(self, p, "POST"):
+        if not hooks.enter(self, p, "POST"):
             return
         try:
-            if p in saas.GATED_PATHS:
-                if not saas.guard(self, p, self._payload(), q):
+            if p in hooks.GATED_PATHS:
+                if not hooks.guard(self, p, self._payload(), q):
                     return
-            if (p.startswith("/api/jobs") or p.startswith("/api/admin/")
-                    or p.startswith("/auth/")
-                    or p in ("/api/redeem", "/api/license")):
-                if saas.handle_post(self, p, q, self._payload()):
-                    return
-            if p == "/api/open" and saas.MODE_SAAS:
-                self._json({"ok": False, "error": "云版不支持打开服务器上的文件夹",
-                            "code": "forbidden"}, 403)
+            if hooks.handle_post(self, p, q, self._payload()):
+                return
+            _block = hooks.open_block_msg(p)
+            if _block:
+                self._json({"ok": False, "error": _block, "code": "forbidden"}, 403)
                 return
             if p == "/api/tracks":
                 with WRITE_LOCK:
@@ -438,7 +435,7 @@ class Api(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._err(f"处理失败：{e}", 500)
         finally:
-            saas.leave()
+            hooks.leave()
 
     def do_PATCH(self):
         if self._deny_foreign():
@@ -446,12 +443,11 @@ class Api(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = unquote(u.path)
         self._pl_cache = None
-        if not saas.enter(self, p, "PATCH"):
+        if not hooks.enter(self, p, "PATCH"):
             return
         try:
-            if p.startswith("/api/admin/"):
-                if saas.handle_patch(self, p, self._payload()):
-                    return
+            if hooks.handle_patch(self, p, self._payload()):
+                return
             if p == "/api/project":
                 with WRITE_LOCK:
                     self._patch_project(self._payload())
@@ -464,7 +460,7 @@ class Api(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._err(f"处理失败：{e}", 500)
         finally:
-            saas.leave()
+            hooks.leave()
 
     def do_DELETE(self):
         if self._deny_foreign():
@@ -472,7 +468,7 @@ class Api(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = unquote(u.path)
         self._pl_cache = None
-        if not saas.enter(self, p, "DELETE"):
+        if not hooks.enter(self, p, "DELETE"):
             return
         try:
             if p.startswith("/api/tracks/"):
@@ -488,7 +484,7 @@ class Api(BaseHTTPRequestHandler):
         except Exception as e:
             self._err(f"处理失败：{e}", 500)
         finally:
-            saas.leave()
+            hooks.leave()
 
     # ------------------------------------------------------------ 业务
     def _import_track(self, q: dict):
@@ -2147,35 +2143,25 @@ def gc_orphan_audio(min_age: float = 3600.0) -> int:
         return 0
 
 
-def db_root_hint() -> str:
-    try:
-        from engine import db as _db
-        return _db.root_dir()
-    except Exception:
-        return ""
-
-
 def main():
     project.ensure_dirs()
-    if saas.MODE_SAAS:
-        saas.bootstrap()
+    hooks.bootstrap()
     n_orphan = gc_orphan_audio()
     srv = ThreadingHTTPServer((HOST, PORT), Api)
     srv.daemon_threads = True
     url = f"http://{HOST}:{PORT}/"
     print("=" * 58)
-    print("  StemLab · 多轨编曲工作台" + ("（云版 saas）" if saas.MODE_SAAS else "（本机 local）"))
+    print("  StemLab · 多轨编曲工作台")
     print(f"  地址: {url}")
     print(f"  工程目录: {BASE}")
-    if saas.MODE_SAAS:
-        print(f"  SaaS 数据根: {db_root_hint()}")
-        print(f"  公网域名: {os.environ.get('STEMLAB_PUBLIC_URL') or '（未设置 STEMLAB_PUBLIC_URL）'}")
+    for _line in hooks.extra_banner():
+        print(_line)
     if n_orphan:
         print(f"  已清理 {n_orphan} 个无主音频文件（data\\tracks 里工程没引用的旧文件）")
     print(f"  分轨引擎: DSP（本机）{' + Demucs' if dsp.demucs_available() else ''}")
-    print("  关闭本窗口即停止服务" if not saas.MODE_SAAS else "  Ctrl+C 停止服务")
+    print("  " + hooks.STOP_HINT)
     print("=" * 58)
-    if not saas.MODE_SAAS:
+    if hooks.AUTO_OPEN:
         threading.Timer(0.9, lambda: None if os.environ.get("STEMLAB_NO_BROWSER") else webbrowser.open(url)).start()
 
     def _warm():

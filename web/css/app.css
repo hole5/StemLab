@@ -1245,7 +1245,7 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .mixdlg-hint { font-size: 11px; color: var(--muted-2); line-height: 1.45; max-width: 560px; }
 .mixdlg-acts { display: flex; gap: 8px; }
 
-/* ---------------- 账号 / 套餐 / 升级卡（SaaS 与社区版共用） ---------------- */
+/* ---------------- 授权码 / 升级提示卡 ---------------- */
 .sl-acct { position: relative; }
 .sl-acct-menu {
   position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 232px;
@@ -1278,13 +1278,7 @@ input[type="range"]#zoom::-webkit-slider-thumb {
 .up-sub { color: #9aa4bb; font-size: 13px; margin: 0 0 14px; }
 .up-x { position: absolute; right: 10px; top: 8px; background: transparent; border: 0;
   color: #7b859d; font-size: 22px; cursor: pointer; line-height: 1; }
-.up-plans { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
-.up-plan { border: 1px solid #232a38; border-radius: 12px; padding: 12px; background: #0f131b; }
 .up-plan.hot { border-color: #4b3a9e; background: linear-gradient(180deg,#171233,#0f131b); }
-.up-plan .n { font-weight: 700; }
-.up-plan .p { font-size: 22px; margin: 4px 0 8px; }
-.up-plan .p span { font-size: 12px; color: #9aa4bb; }
-.up-plan ul { margin: 0; padding-left: 16px; color: #b9c2d6; font-size: 12px; }
 .up-row { display: flex; gap: 8px; }
 .up-row input {
   flex: 1; height: 36px; border-radius: 9px; border: 1px solid #232a38; background: #0e1118;

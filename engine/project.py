@@ -21,7 +21,7 @@ BACKUP_DIR = os.path.join(DATA, "backups")
 STATE_PATH = os.path.join(DATA, "project.json")
 
 # ---------------------------------------------------------------- 多租户
-# SaaS 模式下每个用户/工作区有自己的数据根目录。ThreadingHTTPServer 每个请求
+# 不同工作区可以有各自的数据根目录。ThreadingHTTPServer 每个请求
 # 独占一个线程，所以用 threading.local 保存「当前请求的数据根」即可；
 # 后台任务线程自己 set 一次。未设置时回落到上面的单机常量（local 模式行为不变）。
 _ctx = threading.local()
