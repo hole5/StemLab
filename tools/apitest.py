@@ -1551,6 +1551,8 @@ def start_isolated():
         "STEMLAB_DATA": DATA_DIR,
         "STEMLAB_NO_BROWSER": "1",
         "PYTHONIOENCODING": "utf-8",
+        "STEMLAB_NO_ENVFILE": "1",
+        "STEMLAB_SMTP_HOST": "",
     })
     log_path = os.path.join(root, "server.log")
     log = open(log_path, "wb")
@@ -1600,6 +1602,7 @@ if __name__ == "__main__":
             else:
                 shutil.rmtree(_root, ignore_errors=True)
     sys.exit(rc)
+
 
 
 
