@@ -1552,7 +1552,7 @@ def start_isolated():
         "STEMLAB_NO_BROWSER": "1",
         "PYTHONIOENCODING": "utf-8",
         "STEMLAB_NO_ENVFILE": "1",
-        "STEMLAB_SMTP_HOST": "",
+        "STEMLAB_SMTP_HOST": "", "STEMLAB_SMTP_1_HOST": "", "STEMLAB_SMTP_2_HOST": "",
     })
     log_path = os.path.join(root, "server.log")
     log = open(log_path, "wb")

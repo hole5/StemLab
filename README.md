@@ -6,11 +6,15 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab)](requirements.txt)
 [![Local only](https://img.shields.io/badge/audio-stays%20on%20your%20machine-2ea44f)](#数据不出本机)
 [![No account](https://img.shields.io/badge/no%20signup-no%20upload-2ea44f)](#数据不出本机)
+[![Live demo](https://img.shields.io/badge/demo-stemlab.aifk.uk-7c5cff)](https://stemlab.aifk.uk)
 
 **把一首做完的歌 —— AI 生成的也行 —— 变成能上架、还能打分轨的专业工程。**
 
 导入 → 一键分轨 → 补鼓 / 贝斯 / 和弦 → 每轨混音 → 成品处理（先试听通过再导出）→ WAV / MP3 + 分轨。
 全程在你自己的电脑上算，服务只监听 `127.0.0.1`，不注册账号、不上传音频。
+
+> **想先看效果**：在线演示站 <https://stemlab.aifk.uk> —— 浏览器打开就能用，邮箱验证码或 Google 账号登录，
+> 不用装 Python、不用自己的显卡。演示站与本仓库同一份引擎，功能一致；想完全离线、音频不出本机，按下面三步在本地跑。
 
 ![主界面](docs/screenshot-main.png)
 
